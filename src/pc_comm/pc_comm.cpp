@@ -48,27 +48,28 @@ void network_task(void*) {
             message.sender.address = uint32_t(udp.remoteIP());
             message.sender.port = udp.remotePort();
             message.received_ms = millis();
-            uint8_t bytes[REQUEST_SIZE];
+            // UDP liefert die Länge jeder Textnachricht. Abgeschnittene Pakete vollständig verwerfen.
+            uint8_t bytes[MAX_PACKET_SIZE];
             int count = udp.read(bytes, sizeof(bytes));
             udp.flush();
-            if (size == int(REQUEST_SIZE) && count == int(REQUEST_SIZE) && decode(bytes, count, message.request)) {
+            if (count == size && decode(bytes, count, message.request)) {
                 xQueueSend(incoming, &message, 0);
             }
         }
         Outgoing response;
         for (unsigned i = 0; i < 4 && xQueueReceive(outgoing, &response, 0) == pdTRUE; ++i) {
-            uint8_t bytes[REPLY_SIZE];
-            encode(response.reply, bytes);
-            if (udp.beginPacket(IPAddress(response.destination.address), response.destination.port)) {
-                udp.write(bytes, sizeof(bytes));
+            char text[MAX_PACKET_SIZE + 1];
+            const size_t length = encode(response.reply, text);
+            if (length && udp.beginPacket(IPAddress(response.destination.address), response.destination.port)) {
+                // Nur die Nachricht senden, ohne Nullzeichen oder übrigen Pufferinhalt.
+                udp.write(reinterpret_cast<const uint8_t*>(text), length);
                 udp.endPacket();
             }
         }
         vTaskDelay(1);
     }
 }
-// Sensorwert für das kompakte Antwortformat skalieren; ungültige Zahlen durch null ersetzen und den
-// Zahlenbereich begrenzen.
+// Spannung in Millivolt und Höhe in Millimeter umrechnen. Ungültige Werte durch null ersetzen.
 int scaled(float value, float scale, int low, int high) {
     if (!isfinite(value)) return 0;
     float result = value * scale;

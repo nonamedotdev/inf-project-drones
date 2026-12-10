@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from controller import ControlClient, run_gui
-from protocol import Action, REPLY, REQUEST, Result
 
 
 def destroy_test_window(root):
@@ -79,11 +78,11 @@ class GuiTests(unittest.TestCase):
                 pass
 
             def send(self, packet):
-                _, session, sequence, *values = REQUEST.unpack(packet)
-                if values[-1] == Action.TAKEOFF:
+                word, session, sequence, *_ = packet.decode("ascii").split(" ")
+                if word == "START":
                     self.mode = 2
-                self.replies.append(REPLY.pack(b"SFA1", session, sequence, Result.OK,
-                                               self.mode, 0, 0, 0, 0, 3800, 0))
+                reply = f"OK {session} {sequence} {self.mode} 0 0 0 0 3800 0"
+                self.replies.append(reply.encode("ascii"))
                 return len(packet)
 
             def recv(self, size):

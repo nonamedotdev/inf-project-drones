@@ -22,8 +22,8 @@ mathertel/OneButton @ ^2.5.0
 
 ## PC-Tastatursteuerung
 
-Die zusätzliche PlatformIO-Umgebung `pc-control` verwendet WLAN/UDP für
-PC-Eingaben und die vorhandene Flugregelung. Die Umgebung
+Die zusätzliche PlatformIO-Umgebung `pc-control` empfängt lesbare Textbefehle
+über WLAN/UDP und nutzt die vorhandene Flugregelung. Die Umgebung
 `esp32-s3-devkitc-1` bleibt die Joystick-Variante.
 
 [Anleitung, Tastenbelegung und Protokoll](docs/pc_control/README.md)

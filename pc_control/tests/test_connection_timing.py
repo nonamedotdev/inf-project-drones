@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from controller import ControlClient
-from protocol import Action, REPLY, Result
+from protocol import Action
 
 
 class TestSocket:
@@ -52,8 +52,8 @@ class ConnectionTimingTests(unittest.TestCase):
         self.client.tick()
 
     def reply(self, mode=3):
-        self.sock.replies.append(REPLY.pack(b"SFA1", self.client.session,
-            self.client.sent_sequence, Result.OK, mode, 0, 0, 0, 0, 3800, 0))
+        text = f"OK {self.client.session} {self.client.sent_sequence} {mode} 0 0 0 0 3800 0"
+        self.sock.replies.append(text.encode("ascii"))
 
     def establish(self, mode=3):
         self.now += 0.02
@@ -88,7 +88,8 @@ class ConnectionTimingTests(unittest.TestCase):
         self.client.tick((0, 0, 200, 200))
         self.assertGreater(self.client.sent_sequence, previous)
         self.assertTrue(self.client.connected)
-        self.assertEqual(self.sock.sent[-1][12:20], bytes(8))
+        expected = f"CTRL {self.client.session} {self.client.sent_sequence} 0 0 0 0"
+        self.assertEqual(self.sock.sent[-1], expected.encode("ascii"))
 
     def test_flight_reply_gap_still_disconnects_at_250ms(self):
         """Die strengere Überwachung während des Flugs bleibt bestehen."""

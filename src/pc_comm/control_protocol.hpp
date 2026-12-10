@@ -1,6 +1,6 @@
 /*
  * Überblick: Hardwareunabhängiges PC-Steuerprotokoll.
- * Anfragen bestehen aus 21 Bytes, Antworten aus 26 Bytes; Mehrbytezahlen sind Little Endian.
+ * Jedes UDP-Paket enthält einen ASCII-Text wie "START 12345 43" oder "CTRL 12345 44 0 0 0 -200".
  * Geprüfte Sitzung und aufsteigende Paketnummern verhindern eine erneute Ausführung von Befehlswiederholungen.
  * Die Zustandslogik wird auch von nativen C++-Tests verwendet.
  */
@@ -8,6 +8,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace pc_control {
@@ -15,10 +17,9 @@ namespace pc_control {
 // mehr Toleranz für kurze WLAN- und Rechnerpausen; eine Startanforderung nicht.
 constexpr uint32_t TIMEOUT_MS = 250;
 constexpr uint32_t PARK_TIMEOUT_MS = 1000;
-// Explizites Byteformat statt sizeof(Request): C++ kann zwischen Feldern Füllbytes einfügen.
-constexpr size_t REQUEST_SIZE = 21;
-constexpr size_t REPLY_SIZE = 26;
-// HELLO verbindet neutral; CONTROL überträgt Achsen; die weiteren Aktionen sind Einmalbefehle.
+// Der feste Puffer reicht auch für die längste Antwort. Das abschließende Nullzeichen bleibt lokal.
+constexpr size_t MAX_PACKET_SIZE = 80;
+// HELLO verbindet neutral, CTRL überträgt Achsen. Die übrigen Aktionen sind Einmalbefehle.
 enum class Action : uint8_t { Hello, Control, Takeoff, Land, Stop, Release, Flip };
 // Ergebnis der Verarbeitung, nicht der Nachweis einer tatsächlich ausgeführten Bewegung.
 enum class Result : uint8_t { Ok, Busy, NoSession, OldPacket, BadState };
@@ -48,44 +49,77 @@ struct Reply {
     uint16_t battery_mv = 0;
     int16_t altitude_mm = 0;
 };
-// Vier Netzwerkbytes ohne Ausrichtungsannahmen zu einer Little-Endian-Zahl zusammensetzen.
-inline uint32_t read32(const uint8_t* p) {
-    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+
+// Erst die ganze Dezimalzahl lesen und prüfen, dann im kleineren Zielfeld speichern.
+// So kann z. B. eine zu große Paketnummer nicht zu einer kleinen Nummer überlaufen.
+template <typename T>
+inline bool read_number(const char* text, long long low, long long high, T& out) {
+    const char* digits = text + (*text == '-' ? 1 : 0);
+    if ((*digits < '1' || *digits > '9') && strcmp(text, "0") != 0) return false;
+    char* end;
+    const long long value = strtoll(text, &end, 10);
+    if (*end != '\0' || value < low || value > high) return false;
+    out = static_cast<T>(value);
+    return true;
 }
-// Zwei Bytes in einen vorzeichenbehafteten Little-Endian-Achsenwert umrechnen.
-inline int16_t read16(const uint8_t* p) {
-    const uint16_t value = uint16_t(p[0]) | (uint16_t(p[1]) << 8);
-    return value <= 32767 ? int16_t(value) : int16_t(int32_t(value) - 65536);
-}
-// 16-Bit-Zahl in zwei Bytes schreiben, niedrigstwertiges Byte zuerst.
-inline void write16(uint8_t* p, uint16_t v) { p[0] = uint8_t(v); p[1] = uint8_t(v >> 8); }
-// 32-Bit-Zahl in vier Bytes schreiben, niedrigstwertiges Byte zuerst.
-inline void write32(uint8_t* p, uint32_t v) {
-    for (unsigned i = 0; i < 4; ++i) p[i] = uint8_t(v >> (8 * i));
-}
-// Exakte Paketlänge, Kennung, Aktion, Sitzung und Achsenbereiche prüfen. out wird erst nach erfolgreicher
-// Prüfung ersetzt.
+
+// Befehl, Sitzung und Paketnummer stehen immer am Anfang. Nur CTRL hat vier weitere Felder.
 inline bool decode(const uint8_t* data, size_t size, Request& out) {
-    if (size != REQUEST_SIZE || memcmp(data, "SFC1", 4) != 0 || data[20] > uint8_t(Action::Flip)) return false;
+    if (!size || size > MAX_PACKET_SIZE || memchr(data, '\0', size)) return false;
+    char text[MAX_PACKET_SIZE + 1];
+    memcpy(text, data, size);
+    text[size] = '\0';
+
+    // An jedem Leerzeichen beginnt ein neues Feld. Zusätzliche oder leere Felder sind ungültig.
+    char* fields[7] = {text};
+    size_t count = 1;
+    for (size_t i = 0; i < size; ++i) {
+        if (text[i] != ' ') continue;
+        if (count == 7) return false;
+        text[i] = '\0';
+        fields[count++] = text + i + 1;
+    }
+
     Request r;
-    r.session = read32(data + 4); r.sequence = read32(data + 8);
-    r.yaw = read16(data + 12); r.lift = read16(data + 14);
-    r.roll = read16(data + 16); r.pitch = read16(data + 18);
-    r.action = Action(data[20]);
-    if (!r.session || !r.sequence || r.yaw < -1000 || r.yaw > 1000 || r.lift < -1000 || r.lift > 1000 ||
-        r.roll < -1000 || r.roll > 1000 || r.pitch < -1000 || r.pitch > 1000) return false;
+    if      (strcmp(fields[0], "HELLO") == 0)   r.action = Action::Hello;
+    else if (strcmp(fields[0], "CTRL") == 0)    r.action = Action::Control;
+    else if (strcmp(fields[0], "START") == 0)   r.action = Action::Takeoff;
+    else if (strcmp(fields[0], "LAND") == 0)    r.action = Action::Land;
+    else if (strcmp(fields[0], "STOP") == 0)    r.action = Action::Stop;
+    else if (strcmp(fields[0], "RELEASE") == 0) r.action = Action::Release;
+    else if (strcmp(fields[0], "FLIP") == 0)    r.action = Action::Flip;
+    else return false;
+
+    if (count != (r.action == Action::Control ? 7u : 3u)) return false;
+    if (!read_number(fields[1], 1, UINT32_MAX, r.session) ||
+        !read_number(fields[2], 1, UINT32_MAX, r.sequence)) return false;
+    if (r.action == Action::Control) {
+        if (!read_number(fields[3], -1000, 1000, r.yaw) ||
+            !read_number(fields[4], -1000, 1000, r.lift) ||
+            !read_number(fields[5], -1000, 1000, r.roll) ||
+            !read_number(fields[6], -1000, 1000, r.pitch)) return false;
+    }
+    // Einmalbefehle behalten die neutralen Achsen aus Request. Nur vollständige Nachrichten übergeben.
     out = r;
     return true;
 }
-// Statusantwort byteweise erzeugen; keine C++-Struktur direkt über das Netzwerk senden, weil deren
-// Speicherlayout abweichen kann.
-inline void encode(const Reply& r, uint8_t* data) {
-    memcpy(data, "SFA1", 4);
-    write32(data + 4, r.session); write32(data + 8, r.sequence);
-    data[12] = uint8_t(r.result); data[13] = r.mode;
-    write16(data + 14, uint16_t(r.yaw)); write16(data + 16, uint16_t(r.lift));
-    write16(data + 18, uint16_t(r.roll)); write16(data + 20, uint16_t(r.pitch));
-    write16(data + 22, r.battery_mv); write16(data + 24, uint16_t(r.altitude_mm));
+
+// Die Antwort bestätigt die Paketnummer und enthält zugleich die Werte für das PC-Fenster.
+// Rückgabe ist die tatsächliche Textlänge. Eine unvollständige Antwort nie versenden.
+inline size_t encode(const Reply& r, char (&text)[MAX_PACKET_SIZE + 1]) {
+    const char* result;
+    switch (r.result) {
+        case Result::Ok:        result = "OK"; break;
+        case Result::Busy:      result = "BUSY"; break;
+        case Result::NoSession: result = "NO_SESSION"; break;
+        case Result::OldPacket: result = "OLD_PACKET"; break;
+        case Result::BadState:  result = "BAD_STATE"; break;
+        default: return 0;
+    }
+    const int length = snprintf(text, sizeof(text), "%s %lu %lu %d %d %d %d %d %d %d",
+        result, static_cast<unsigned long>(r.session), static_cast<unsigned long>(r.sequence),
+        r.mode, r.yaw, r.lift, r.roll, r.pitch, r.battery_mv, r.altitude_mm);
+    return length > 0 && size_t(length) <= MAX_PACKET_SIZE ? size_t(length) : 0;
 }
 // Achsenwert auf die beidseitige Firmwaregrenze begrenzen.
 inline int16_t limit(int16_t value, int16_t cap) { return value < -cap ? -cap : (value > cap ? cap : value); }

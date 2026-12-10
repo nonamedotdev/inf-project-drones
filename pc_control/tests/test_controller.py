@@ -3,7 +3,6 @@
 import socket
 from contextlib import redirect_stdout
 from io import StringIO
-import struct
 import sys
 import threading
 import time
@@ -12,20 +11,53 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from controller import ControlClient, normalize_key, press_key, probe, ramp_axes, target_axes
-from protocol import Action, REPLY, REQUEST, Result, pack_request, unpack_reply
+from protocol import Action, Result, Status, pack_request, unpack_reply
 
 
 class ProtocolTests(unittest.TestCase):
     """Paketformat, Tastenabbildung und Eingaberampen ohne Netzwerk prüfen."""
-    def test_wire_format_and_validation(self):
-        """Bytes mit einem festen Referenzpaket vergleichen und ungültige Antworten ablehnen."""
-        data = pack_request(0x12345678, 42, (-120, 350, 200, -200))
-        self.assertEqual(data.hex(), "53464331785634122a00000088ff5e01c80038ff01")
-        for invalid in (b"", b"SFA1", bytes(26), b"SFA1" + bytes(22)):
+    def test_text_commands(self):
+        """Die gleichen Referenztexte verwendet der C++-Test der Firmware."""
+        self.assertEqual(pack_request(12345, 42, (-120, 350, 200, -200)),
+                         b"CTRL 12345 42 -120 350 200 -200")
+        for action, word in ((Action.HELLO, "HELLO"), (Action.TAKEOFF, "START"), (Action.LAND, "LAND"),
+                             (Action.STOP, "STOP"), (Action.RELEASE, "RELEASE"), (Action.FLIP, "FLIP")):
+            self.assertEqual(pack_request(12345, 43, action=action), f"{word} 12345 43".encode("ascii"))
+        self.assertEqual(pack_request(4294967295, 4294967295, (-1000,) * 4),
+                         b"CTRL 4294967295 4294967295 -1000 -1000 -1000 -1000")
+
+    def test_invalid_inputs(self):
+        """Fehlerhafte Eingaben müssen vor dem Senden auffallen."""
+        for session, sequence in ((0, 1), (1, -1), (4294967296, 1), (1, 1.5), (True, 1)):
             with self.assertRaises(ValueError):
-                unpack_reply(invalid)
+                pack_request(session, sequence)
+        for axes in ((0, 0, 0), (1001, 0, 0, 0), (0, 0, 0, -0.5)):
+            with self.assertRaises(ValueError):
+                pack_request(1, 1, axes)
         with self.assertRaises(ValueError):
-            pack_request(1, 1, (1001, 0, 0, 0))
+            pack_request(1, 1, (0, 0, 1, 0), Action.TAKEOFF)
+
+    def test_status_text(self):
+        """Ein OK und alle Ablehnungen übertragen denselben vollständigen Status."""
+        for result in Result:
+            data = f"{result.value} 12345 42 2 -120 350 200 -200 3850 500".encode("ascii")
+            self.assertEqual(unpack_reply(data), Status(12345, 42, result, 2, -120, 350, 200, -200, 3850, 500))
+        data = b"NO_SESSION 4294967295 4294967295 6 -1000 -1000 -1000 -1000 65535 -32768"
+        self.assertEqual(unpack_reply(data).altitude_mm, -32768)
+
+    def test_invalid_replies(self):
+        """Zu kurze, mehrdeutige und überlange Antworten sowie alte Binärpakete ablehnen."""
+        valid = b"OK 12345 42 2 -120 350 200 -200 3850 500"
+        for invalid in (b"", b"OK 1 2", b"SFA1" + bytes(22), b"x" * 81, valid + b" 0",
+                        valid + b"\n", valid + b"\x00", valid + b"\xff", valid.replace(b" ", b"  ")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                unpack_reply(invalid)
+        for index, value in ((0, b"YES"), (1, b"0"), (2, b"4294967296"), (3, b"4"), (4, b"-1001"),
+                             (5, b"+12"), (6, b"01"), (7, b"1_0"), (8, b"65536"), (9, b"-32769")):
+            fields = valid.split()
+            fields[index] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                unpack_reply(b" ".join(fields))
 
     def test_key_state_and_ramp(self):
         """Kombinationen und Gegentasten sowie begrenzte Übergänge der Achsen prüfen."""
@@ -53,7 +85,7 @@ class ProtocolTests(unittest.TestCase):
         keys.discard(normalize_key("F"))
         self.assertEqual(press_key(keys, "F"), Action.FLIP)
         self.assertEqual(press_key(keys, "space"), Action.LAND)
-        self.assertEqual(pack_request(1, 1, action=Action.FLIP)[20], 6)
+        self.assertEqual(pack_request(1, 1, action=Action.FLIP), b"FLIP 1 1")
 
 
 class UdpTests(unittest.TestCase):
@@ -87,7 +119,10 @@ class UdpTests(unittest.TestCase):
                 data, address = self.server.recvfrom(128)
             except socket.timeout:
                 continue
-            magic, session, sequence, yaw, lift, roll, pitch, action = REQUEST.unpack(data)
+            word, session, sequence, *axes = data.decode("ascii").split(" ")
+            action = Action(word)
+            sequence = int(sequence)
+            yaw, lift, roll, pitch = map(int, axes) if action == Action.CONTROL else (0, 0, 0, 0)
             self.requests.append((sequence, action, yaw, lift, roll, pitch))
             if self.silent or (self.stop_answers_after is not None and time.monotonic() >= self.stop_answers_after):
                 continue
@@ -100,7 +135,8 @@ class UdpTests(unittest.TestCase):
             elif action == Action.STOP:
                 mode = 3
             values = (yaw, lift, roll, pitch) if mode == 2 else (0, 0, 0, 0)
-            reply = REPLY.pack(b"SFA1", session, sequence, Result.OK, mode, *values, 3850, 500)
+            axis_text = " ".join(map(str, values))
+            reply = f"OK {session} {sequence} {mode} {axis_text} 3850 500".encode("ascii")
             # Fehlerhafte Nachrichten dürfen die Sitzung weder stören noch herstellen.
             self.server.sendto(b"bad", address)
             self.server.sendto(reply, address)

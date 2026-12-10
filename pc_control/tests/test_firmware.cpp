@@ -9,26 +9,68 @@
 #include <stdio.h>
 
 using namespace pc_control;
-int main() {
-    const uint8_t golden[] = {0x53,0x46,0x43,0x31,0x78,0x56,0x34,0x12,0x2a,0,0,0,0x88,0xff,0x5e,1,0xc8,0,0x38,0xff,1};
+
+// Im UDP-Paket gehört das abschließende C-Nullzeichen nicht zur Nachricht.
+bool parse(const char* text, Request& r) {
+    return decode(reinterpret_cast<const uint8_t*>(text), strlen(text), r);
+}
+
+void test_text_protocol() {
     Request r;
-    assert(decode(golden, sizeof(golden), r));
-    assert(r.session == 0x12345678 && r.sequence == 42 && r.yaw == -120 && r.pitch == -200 && r.lift == 350);
-    assert(!decode(golden, 3, r));
-    uint8_t bad[REQUEST_SIZE]; memcpy(bad, golden, sizeof(bad));
-    bad[12] = 0xff; bad[13] = 0x7f;
-    assert(!decode(bad, sizeof(bad), r));
-    memcpy(bad, golden, sizeof(bad)); bad[20] = 6;
-    assert(decode(bad, sizeof(bad), r) && r.action == Action::Flip);
-    bad[20] = 7;
-    assert(!decode(bad, sizeof(bad), r));
-    Reply reply; reply.session = 0x12345678; reply.sequence = 42; reply.mode = PARKED;
+    assert(parse("CTRL 12345 42 -120 350 200 -200", r));
+    assert(r.action == Action::Control && r.session == 12345 && r.sequence == 42);
+    assert(r.yaw == -120 && r.lift == 350 && r.roll == 200 && r.pitch == -200);
+    assert(parse("CTRL 4294967295 4294967295 -1000 -1000 -1000 -1000", r));
+    assert(r.session == UINT32_MAX && r.sequence == UINT32_MAX && r.pitch == -1000);
+    assert(parse("HELLO 12345 43", r) && r.action == Action::Hello);
+    assert(!r.yaw && !r.lift && !r.roll && !r.pitch);
+    assert(parse("START 12345 43", r) && r.action == Action::Takeoff);
+    assert(parse("LAND 12345 43", r) && r.action == Action::Land);
+    assert(parse("STOP 12345 43", r) && r.action == Action::Stop);
+    assert(parse("RELEASE 12345 43", r) && r.action == Action::Release);
+    assert(parse("FLIP 12345 43", r) && r.action == Action::Flip);
+
+    const char* invalid[] = {
+        "", "START", "START 1", "START 1 2 0", "START 1 2\n", "START 1 2 LAND 1 3",
+        "start 1 2", "OTHER 1 2", "START 1 2x", "HELLO -1 1", "HELLO 0 1", "HELLO 1 0",
+        "HELLO 01 2", "HELLO 1 +2", "HELLO 1  2", "HELLO 1 2 ", "HELLO 1 \t2",
+        "HELLO 4294967296 1", "HELLO 1 4294967296", "HELLO 1 9999999999999999999999999999",
+        "CTRL 1 2 0 0 0", "CTRL 1 2 0 0 0 0 0", "CTRL 1 2 0 0 0 -1001", "CTRL 1 2 1001 0 0 0",
+        "CTRL 1 2 0 1.5 0 0", "CTRL 1 2 0 0 -0 0", "CTRL 1 2 0 0 0 ", "CTRL 1 2 - 0 0 0"
+    };
+    for (const char* packet : invalid) assert(!parse(packet, r));
+    const uint8_t hidden[] = "START 1 2\0LAND 1 3";
+    assert(!decode(hidden, sizeof(hidden) - 1, r));
+    const uint8_t binary[21] = {'S', 'F', 'C', '1'};
+    assert(!decode(binary, sizeof(binary), r));
+    uint8_t oversized[MAX_PACKET_SIZE + 1];
+    memset(oversized, '1', sizeof(oversized));
+    assert(!decode(oversized, sizeof(oversized), r));
+    assert(r.action == Action::Flip && r.session == 12345 && r.sequence == 43);
+
+    Reply reply; reply.session = 12345; reply.sequence = 42; reply.mode = FLYING;
     reply.yaw = -120; reply.lift = 350; reply.roll = 200; reply.pitch = -200;
     reply.battery_mv = 3850; reply.altitude_mm = 500;
-    uint8_t output[REPLY_SIZE]; encode(reply, output);
-    assert(memcmp(output, "SFA1", 4) == 0 && read32(output + 4) == reply.session);
-    assert(read16(output + 14) == -120 && read16(output + 24) == 500 && uint16_t(read16(output + 22)) == 3850);
+    char output[MAX_PACKET_SIZE + 1];
+    const char* expected = "OK 12345 42 2 -120 350 200 -200 3850 500";
+    assert(encode(reply, output) == strlen(expected) && strcmp(output, expected) == 0);
+    reply.result = Result::NoSession;
+    reply.session = reply.sequence = UINT32_MAX;
+    reply.mode = FLIPPING;
+    reply.yaw = reply.lift = reply.roll = reply.pitch = -1000;
+    reply.battery_mv = 65535; reply.altitude_mm = -32768;
+    expected = "NO_SESSION 4294967295 4294967295 6 -1000 -1000 -1000 -1000 65535 -32768";
+    assert(encode(reply, output) == strlen(expected) && strcmp(output, expected) == 0);
+    reply.result = Result::OldPacket;
+    assert(encode(reply, output) && strncmp(output, "OLD_PACKET ", 11) == 0);
+    reply.result = Result::BadState;
+    assert(encode(reply, output) && strncmp(output, "BAD_STATE ", 10) == 0);
+    reply.result = Result::Busy;
+    assert(encode(reply, output) && strncmp(output, "BUSY ", 5) == 0);
+}
 
+int main() {
+    test_text_protocol();
     ControlState state;
     Endpoint pc; pc.address = 1; pc.port = 40000;
     Endpoint stranger; stranger.address = 2; stranger.port = 40001;

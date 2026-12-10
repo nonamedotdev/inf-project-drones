@@ -2,7 +2,11 @@
 
 Diese Erweiterung verwendet die vorhandene StampFly-Flugregelung, Sensorik,
 Motoransteuerung und automatische Landung. Der PC liefert virtuelle
-Joystick-Werte per WLAN/UDP. Das alte LED-Skript wird nicht verwendet.
+Joystick-Werte als lesbare Textnachrichten über WLAN und UDP.
+
+**Beim Wechsel vom Binärformat zum Textprotokoll** das alte PC-Programm
+schließen, die neue Firmware `pc-control` hochladen und das aktualisierte
+PC-Programm starten. Beide Seiten müssen dasselbe Format verwenden.
 
 ## 1. Firmware bauen und aufspielen
 
@@ -116,32 +120,62 @@ Für einen echten Flip muss ausreichend Freiraum vorhanden sein. Die PC-Taste
 startet die vorhandene Herstellersequenz; deren Flugverhalten und Platzbedarf
 sind durch die Softwaretests nicht verifiziert.
 
-## Aufbau und Protokoll
+## 5. So funktioniert das Textprotokoll
 
-- `pc_control/controller.py`: Fenster, Tastenzustände, Rampen, 50-Hz-Sender,
-  Bestätigungsüberwachung; nur Tasten im eigenen Fenster.
-- `pc_control/protocol.py`: Binärformat für den Rechner.
-- `src/pc_comm/control_protocol.hpp`: Parser und Sitzung/Zustandslogik der Firmware.
-- `src/pc_comm/pc_comm.cpp`: WLAN-Zugangspunkt, UDP-Task, Warteschlangen und
-  Übergabe an `Stick[]` im 400-Hz-Regelzyklus. Nur die Flugschleife schreibt
-  die Flugzustände und Steuerkanäle. Keine wartenden Netzaufrufe in dieser Schleife.
+Die Drohne betreibt das WLAN und empfängt an `192.168.4.1` auf UDP-Port `3333`.
+Ein UDP-Paket enthält genau eine Nachricht. Beim Gedrückthalten von **W** im
+Flug sieht der Austausch nach Erreichen des vollen Tastaturwerts so aus.
 
-WLAN: `192.168.4.1/24`, UDP-Port `3333`, Funkkanal aus `rc.hpp` (derzeit 3).
-WPA2 schützt das WLAN. Das UDP-Protokoll selbst hat keine zusätzliche
-Authentifizierung oder Verschlüsselung; Sitzungsnummern sind keine Passwörter.
-
-Alle Zahlen sind Little Endian. Anfragen haben genau **21 Byte**:
-
-| Byteoffset | Inhalt |
+| Richtung | Beispiel |
 | --- | --- |
-| 0–3 | ASCII `SFC1` |
-| 4–7 | Zufällige Sitzungsnummer, uint32, ungleich 0 |
-| 8–11 | Aufsteigende Paketnummer, uint32, ungleich 0 |
-| 12–13 | Gier, int16 |
-| 14–15 | Höhenänderung, int16 |
-| 16–17 | Roll, int16 |
-| 18–19 | Nick, int16 |
-| 20 | Aktion: HELLO=0, CONTROL=1, TAKEOFF=2, LAND=3, STOP=4, RELEASE=5, FLIP=6 |
+| PC → Drohne | `CTRL 12345 42 0 0 0 -200` |
+| Drohne → PC | `OK 12345 42 2 0 0 0 -200 3850 500` |
+
+Die Zahlen `12345` und `42` sind die **Sitzungsnummer** und die **Paketnummer**.
+Der PC wählt beim Verbinden eine zufällige Sitzung und nummeriert neue Pakete
+fortlaufend. Die Drohne wiederholt beide Nummern in ihrer Antwort. So erkennt
+der PC, welches Paket sie bestätigt hat.
+
+### Welche Datei macht was?
+
+1. [controller.py](../../pc_control/controller.py) erkennt W und lässt den Nickwert
+   schrittweise auf `-200` sinken. Beim Loslassen läuft er wieder auf null zurück.
+2. [protocol.py](../../pc_control/protocol.py) setzt mit `pack_request()` den
+   Text zusammen. Zwischen zwei Sendungen liegen mindestens 20 ms.
+3. [pc_comm.cpp](../../src/pc_comm/pc_comm.cpp) empfängt das Paket. Die Funktion
+   `decode()` in [control_protocol.hpp](../../src/pc_comm/control_protocol.hpp)
+   prüft den Text. Gültige Anfragen gelangen über eine Warteschlange zur Flugschleife.
+4. Dort prüft `ControlState::accept()` die Sitzung, Paketnummer und den Flugmodus.
+   `apply_requests()` übergibt den Nickwert als `-0,2` an `Stick[ELEVATOR]`.
+   Die bestehende Flugregelung verarbeitet die Werte mit 400 Hz.
+5. `encode()` erzeugt die Antwort. Der PC liest sie mit `unpack_reply()` und
+   zeigt hier „Flug“ (Modus `2`), die übernommenen Achsen, 3,85 V und 0,50 m an.
+
+### Befehle vom PC
+
+| Beispielpaket | Bedeutung |
+| --- | --- |
+| `HELLO 12345 1` | Sitzung im Parkmodus anfragen |
+| `START 12345 2` | Automatischen Start anfordern |
+| `CTRL 12345 42 0 0 0 -200` | Gier, Höhenänderung, Roll und Nick übermitteln |
+| `CTRL 12345 43 0 0 0 0` | Alle vier Achsen neutral halten |
+| `FLIP 12345 44` | Einen Flip im Flug anfordern |
+| `LAND 12345 45` | Automatische Landung anfordern |
+| `STOP 12345 46` | Not-Aus auslösen, die Motoren stoppen sofort |
+| `RELEASE 12345 47` | Sitzung freigeben und bei Bedarf Landung anfordern |
+
+Die Zeilen sind einzelne Beispiele. Nur `CTRL` enthält Achsenwerte.
+Alle anderen Befehle bestehen aus genau drei Feldern. Der PC sendet auch
+bei losgelassenen Tasten regelmäßig neue `CTRL`-Pakete.
+
+Die Nachrichten bestehen aus höchstens 80 ASCII-Zeichen mit genau einem
+Leerzeichen zwischen den Feldern, ohne Zeilenumbruch oder Nullzeichen.
+Zahlen sind ganze Dezimalzahlen ohne führende Nullen oder Pluszeichen.
+Sitzungs- und Paketnummer liegen jeweils zwischen 1 und 4294967295.
+Unbekannte Befehle, fehlende oder zusätzliche Felder und ungültige Zahlen
+werden verworfen. Sie verlängern die Verbindungsfrist nicht.
+
+### Steuerwerte und Grenzen
 
 Achsen von -1000 bis 1000 entsprechen normiert -1 bis 1. Firmwaregrenzen:
 Gier ±200, Höhe ±500, Roll/Nick ±300. Standard-Tastaturwerte: ±120, ±350,
@@ -152,26 +186,47 @@ Sollhöhe ist auf 0,05 bis 1,8 m begrenzt. Vorzeichen: positive Rollauslenkung
 rechts, positive Nickauslenkung Nase hoch, positive Gierauslenkung rechts;
 die tatsächliche Reaktion ist bei der Inbetriebnahme zu überprüfen.
 
-Antworten haben genau **26 Byte**: `SFA1`, Sitzung uint32, Paketnummer uint32,
-Ergebnis uint8, Flugmodus uint8, vier übernommene Achsen int16 in gleicher
-Reihenfolge, Akkuspannung uint16 in mV und geschätzte Höhe int16 in mm.
-Ergebnisse: OK=0, BUSY=1, NO_SESSION=2, OLD_PACKET=3, BAD_STATE=4.
-Flugmodi: Initialisierung=0, Kalibrierung=1, Flug=2, Geparkt=3, Landung=5,
-Flip=6 (einschließlich der Erholungsphase der Herstellersequenz).
+### Antworten der Drohne
 
-HELLO beansprucht die Steuerung nur im Parkmodus und mit neutralen Achsen.
-Eine Sitzung ist an Quell-IP und UDP-Port gebunden. TAKEOFF verlangt ebenfalls
-neutrale Achsen. Befehle werden bis zur Bestätigung mit derselben Paketnummer
-wiederholt; die Firmware führt Duplikate nicht erneut aus. Nur neue Pakete
-verlängern den Timeout. Nach Ablauf/Freigabe benötigt der Client eine neue
-Sitzungsnummer. Normale Steuerpakete haben jeweils eine neue Paketnummer.
-Rückmeldungen bestätigen die Verarbeitung, nicht die tatsächliche Bewegung.
+Jede Antwort hat zehn Felder in dieser Reihenfolge.
+
+```text
+Ergebnis Sitzung Paketnummer Modus Gier Höhenänderung Roll Nick Akku_mV Höhe_mm
+```
+
+| Erstes Wort | Bedeutung |
+| --- | --- |
+| `OK` | Anfrage angenommen |
+| `BUSY` | Eine andere Sitzung belegt die Steuerung |
+| `NO_SESSION` | Keine passende aktive Sitzung |
+| `OLD_PACKET` | Veraltete Paketnummer |
+| `BAD_STATE` | Befehl im aktuellen Zustand unzulässig |
+
+Der Modus ist eine Zahl. `0` steht für Initialisierung, `1` für Kalibrierung,
+`2` für Flug, `3` für Geparkt, `5` für Landung und `6` für Flip einschließlich
+der Erholungsphase. Die letzten beiden Felder enthalten die Akkuspannung in
+Millivolt und die geschätzte Höhe in Millimetern.
+
+### Wie bleibt die Verbindung zuverlässig?
+
+Eine Sitzung ist an Quell-IP und UDP-Port gebunden. Die Sitzungsnummer
+ist kein Passwort. WPA2 schützt das WLAN. Die Nachrichten haben keine
+zusätzliche Verschlüsselung oder Authentifizierung.
+
+`HELLO` und `START` sind nur im Parkmodus mit neutralen Achsen möglich.
+Bis zur Bestätigung wiederholt der PC Einmalbefehle mit derselben Paketnummer.
+Die Firmware führt Duplikate nur einmal aus. Nur neue Pakete verlängern die
+Verbindungsfrist. Nach Ablauf oder Freigabe benötigt der PC eine neue
+Sitzungsnummer.
+
+Ein `OK` bedeutet, dass die Firmware die Anfrage angenommen hat. Die
+entsprechende Bewegung kann zu diesem Zeitpunkt noch ausstehen.
 Der Modus in einer Startbestätigung kann noch `Geparkt` sein, da der
 Moduswechsel später in derselben Iteration der Flugschleife erfolgt.
 Das gilt ebenfalls für den Wechsel vom Flug- in den Flip-Modus. FLIP wird
 nur im normalen Flugmodus akzeptiert und als einmalige Anforderung an die
-vorhandene Flugsteuerung übergeben. Duplikate starten keinen weiteren Flip;
-Landung, Not-Aus und Verbindungsverlust löschen ausstehende Flip-Anforderungen.
+vorhandene Flugsteuerung übergeben. Landung, Not-Aus und Verbindungsverlust
+löschen ausstehende Flip-Anforderungen.
 
 ## Softwaretests
 
