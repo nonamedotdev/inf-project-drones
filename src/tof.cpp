@@ -23,6 +23,13 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Anbindung der beiden ToF-Abstandssensoren über den Treiber in lib/vl53l3c.
+ * Beide Sensoren starten mit derselben Adresse; XSHUT erlaubt eine getrennte Initialisierung.
+ * Entfernungen dieser Schnittstelle sind Millimeter, die Höhenregelung rechnet später in Meter um.
+ */
+
+
 #include <Arduino.h>
 #include "tof.hpp"
 
@@ -34,18 +41,23 @@ VL53LX_DEV ToF_bottom = &tof_bottom;
 
 volatile uint8_t ToF_bottom_data_ready_flag;
 
+// Kurzer Interrupt des unteren Abstandssensors: nur einen neuen verfügbaren Messwert melden.
 void IRAM_ATTR tof_int() {
     ToF_bottom_data_ready_flag = 1;
 }
 
+// Unteren Abstandssensor lesen; Ergebnis ist ein Abstand in Millimetern.
 int16_t tof_bottom_get_range() {
     return tof_range_get(ToF_bottom);
 }
 
+// Vorderen Abstandssensor lesen; Ergebnis ist ein Abstand in Millimetern.
 int16_t tof_front_get_range() {
     return tof_range_get(ToF_front);
 }
 
+// Sensoren getrennt einschalten, Adressen zuweisen, Messmodi setzen und die Messung des unteren Sensors
+// starten.
 void tof_init(void) {
     uint8_t byteData;
     uint16_t wordData;
@@ -56,20 +68,20 @@ void tof_init(void) {
     ToF_front->comms_speed_khz   = 400;
     ToF_front->i2c_slave_address = 0x29;
 
-    // USBSerial.printf("#tof_i2c_init_status:%d\r\n",vl53lx_i2c_init());
+    // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("#tof_i2c_init_status:%d\r\n",vl53lx_i2c_init());
 
-    // ToF Pin Initialize
+    // GPIOs der Abstandssensoren initialisieren.
     pinMode(XSHUT_BOTTOM, OUTPUT);
     pinMode(XSHUT_FRONT, OUTPUT);
     pinMode(INT_BOTTOM, INPUT);
     pinMode(INT_FRONT, INPUT);
     pinMode(USER_A, INPUT_PULLUP);
 
-    // ToF Disable
+    // Beide Abstandssensoren zunächst über XSHUT ausschalten.
     digitalWrite(XSHUT_BOTTOM, LOW);
     digitalWrite(XSHUT_FRONT, LOW);
 
-    // Front ToF I2C address to 0x54
+    // Vorderen Sensor einzeln aktivieren: 8-Bit-Adresse 0x54 entspricht der 7-Bit-I2C-Adresse 0x2A.
     digitalWrite(XSHUT_FRONT, HIGH);
     delay(100);
     VL53LX_SetDeviceAddress(ToF_front, 0x54);
@@ -78,7 +90,7 @@ void tof_init(void) {
     delay(100);
     digitalWrite(XSHUT_BOTTOM, HIGH);
 
-    // Bttom ToF setting
+    // Unteren Abstandssensor initialisieren und seinen Messmodus konfigurieren.
     USBSerial.printf("#1 WaitDeviceBooted Status:%d\n\r", VL53LX_WaitDeviceBooted(ToF_bottom));
     USBSerial.printf("#1 DataInit Status:%d\n\r", VL53LX_DataInit(ToF_bottom));
     USBSerial.printf("#1 Range setting  Status:%d\n\r", VL53LX_SetDistanceMode(ToF_bottom, VL53LX_DISTANCEMODE_MEDIUM));
@@ -91,7 +103,7 @@ void tof_init(void) {
     USBSerial.printf("#1 RdWord Status:%d\n\r", VL53LX_RdWord(ToF_bottom, 0x010F, &wordData));
     USBSerial.printf("#1 VL53LX: %04X\n\r", wordData);
 
-    // Front ToF Setting
+    // Vorderen Abstandssensor initialisieren und seinen Messmodus konfigurieren.
     USBSerial.printf("#2 WaitDeviceBooted Status:%d\n\r", VL53LX_WaitDeviceBooted(ToF_front));
     USBSerial.printf("#2 DataInit Status:%d\n\r", VL53LX_DataInit(ToF_front));
     USBSerial.printf("#1 Range setting  Status:%d\n\r", VL53LX_SetDistanceMode(ToF_front, VL53LX_DISTANCEMODE_LONG));
@@ -111,6 +123,8 @@ void tof_init(void) {
     USBSerial.printf("#Start Measurement Status:%d\n\r", VL53LX_StartMeasurement(ToF_bottom));
 }
 
+// Gültige Objektdistanzen auswerten und den größten gültigen Abstand liefern. Ohne gefundenes Objekt bleibt
+// der Rückgabewert null; anschließend die nächste Messung anstoßen.
 int16_t tof_range_get(VL53LX_DEV dev) {
     int16_t range;
     int16_t range_min;
@@ -121,12 +135,12 @@ int16_t tof_range_get(VL53LX_DEV dev) {
     VL53LX_MultiRangingData_t MultiRangingData;
     VL53LX_MultiRangingData_t *pMultiRangingData = &MultiRangingData;
 
-    // uint32_t start_time = micros();
+    // Deaktivierter Diagnose- oder Alternativcode: uint32_t start_time = micros();
     VL53LX_GetMultiRangingData(dev, pMultiRangingData);
-    // uint32_t end_time = micros();
-    // USBSerial.printf("ToF Time%f\n", (float)(end_time - start_time)*1.0e-6);
+    // Deaktivierter Diagnose- oder Alternativcode: uint32_t end_time = micros();
+    // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("ToF Time%f\n", (float)(end_time - start_time)*1.0e-6);
     uint8_t no_of_object_found = pMultiRangingData->NumberOfObjectsFound;
-    // USBSerial.printf("Total N=%d ",no_of_object_found);
+    // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("Total N=%d ",no_of_object_found);
     range_min = 10000;
     range_max = 0;
     range_ave = 0;
@@ -143,15 +157,16 @@ int16_t tof_range_get(VL53LX_DEV dev) {
                 if (range_max < range) range_max = range;
                 range_ave = range_ave + range;
             }
-            // USBSerial.printf("No %d Status=%d Range %d mm ",j+1, MultiRangingData.RangeData[j].RangeStatus, range);
+            // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("No %d Status=%d Range %d mm ",j+1, MultiRangingData.RangeData[j].RangeStatus, range);
         }
-        // USBSerial.printf("Max %d mm\n\r", range_max);
+        // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("Max %d mm\n\r", range_max);
         if (count != 0) range_ave = range_ave / count;
     }
     VL53LX_ClearInterruptAndStartMeasurement(dev);
     return range_max;
 }
 
+// Begrenzte Diagnose mit 500 Abstandsmessungen und serieller Ausgabe; kein regulärer Flugpfad.
 void tof_test_ranging(VL53LX_DEV dev) {
     uint8_t status     = 0;
     uint8_t data_ready = 0;
@@ -176,8 +191,8 @@ void tof_test_ranging(VL53LX_DEV dev) {
     count = 0;
     USBSerial.printf("Start!\n\r");
     while (count < 500) {
-        // VL53LX_WaitMeasurementDataReady(dev);
-        // if(digitalRead(INT_BOTTOM)==0)
+        // Deaktivierter Diagnose- oder Alternativcode: VL53LX_WaitMeasurementDataReady(dev);
+        // Deaktivierter Diagnose- oder Alternativcode: if(digitalRead(INT_BOTTOM)==0)
 
         VL53LX_GetMeasurementDataReady(dev, &data_ready);
         if (data_ready == 1) {

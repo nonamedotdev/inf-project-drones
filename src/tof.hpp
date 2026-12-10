@@ -23,6 +23,13 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Anbindung der beiden ToF-Abstandssensoren über den Treiber in lib/vl53l3c.
+ * Beide Sensoren starten mit derselben Adresse; XSHUT erlaubt eine getrennte Initialisierung.
+ * Entfernungen dieser Schnittstelle sind Millimeter, die Höhenregelung rechnet später in Meter um.
+ */
+
+
 #ifndef TOF_HPP
 #define TOF_HPP
 
@@ -36,10 +43,17 @@
 #define XSHUT_FRONT  9
 #define USER_A       0
 
+// Sensoren getrennt einschalten, Adressen zuweisen, Messmodi setzen und die Messung des unteren Sensors
+// starten.
 void tof_init(void);
+// Gültige Objektdistanzen auswerten und den größten gültigen Abstand liefern. Ohne gefundenes Objekt bleibt
+// der Rückgabewert null; anschließend die nächste Messung anstoßen.
 int16_t tof_range_get(VL53LX_DEV dev);
+// Begrenzte Diagnose mit 500 Abstandsmessungen und serieller Ausgabe; kein regulärer Flugpfad.
 void tof_test_ranging(VL53LX_DEV dev);
+// Unteren Abstandssensor lesen; Ergebnis ist ein Abstand in Millimetern.
 int16_t tof_bottom_get_range();
+// Vorderen Abstandssensor lesen; Ergebnis ist ein Abstand in Millimetern.
 int16_t tof_front_get_range();
 
 #endif

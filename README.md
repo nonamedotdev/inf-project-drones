@@ -19,3 +19,11 @@ fastled/FastLED
 tinyu-zhao/INA3221
 
 mathertel/OneButton @ ^2.5.0
+
+## PC-Tastatursteuerung
+
+Die zusätzliche PlatformIO-Umgebung `pc-control` verwendet WLAN/UDP für
+PC-Eingaben und die vorhandene Flugregelung. Die Umgebung
+`esp32-s3-devkitc-1` bleibt die Joystick-Variante.
+
+[Anleitung, Tastenbelegung und Protokoll](docs/pc_control/README.md)

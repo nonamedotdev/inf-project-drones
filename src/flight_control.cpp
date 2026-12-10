@@ -23,19 +23,26 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Zentrale Flugsteuerung: Sensoren auswerten, Betriebszustand wählen, Steuereingaben umsetzen und Motorwerte berechnen.
+ * Die äußere Winkelregelung liefert Soll-Drehraten an die innere Drehratenregelung.
+ * Höhenregelung, Start, Landung und Roll-Flip verwenden dieselben Sensoren und Motoren.
+ */
+
+
 //
-// StampFly Flight Control Main Module
+// Hauptmodul der StampFly-Flugsteuerung.
 //
-// Desigend by Kouhei Ito 2023~2024
+// Entwickelt von Kouhei Ito, 2023 bis 2024.
 //
-// 2024-06-20 高度制御改良　段差対応
-// 2024-06-25 高度制御改良　上昇持続バグ修正
-// 2024-06-29 自動離陸追加
-// 2024-06-29 自動着陸追加
-// 2024-06-29 送信機OFFで自動着陸
-// 2024-06-29 着陸時、Madgwick Filter Off
-// 2024-07-21 flip関数追加、高度センサの測定限界で自動降下（暫定版）
-// 2024-08-10 Acroモードで高度制御働かないバグを修正
+// 2024-06-20: Höhenregelung für Änderungen des Bodenabstands verbessert.
+// 2024-06-25: Fehler mit anhaltendem Steigen in der Höhenregelung behoben.
+// 2024-06-29: Automatischen Start ergänzt.
+// 2024-06-29: Automatische Landung ergänzt.
+// 2024-06-29: Automatische Landung bei ausgeschaltetem Sender ergänzt.
+// 2024-06-29: Madgwick-Filter bei der Landung angepasst; historischer Herstellervermerk.
+// 2024-07-21: Flip-Funktion und vorläufiges Absenken bei Messgrenzen des Höhensensors ergänzt.
+// 2024-08-10: Fehler der Höhenregelung im Drehratenmodus behoben.
 
 #include "flight_control.hpp"
 #include "rc.hpp"
@@ -45,35 +52,36 @@
 #include "telemetry.hpp"
 #include "button.hpp"
 #include "buzzer.h"
+#include "pc_comm/pc_comm.hpp"
 
-// モータPWM出力Pinのアサイン
-// Motor PWM Pin
+// Zuordnung der PWM-Ausgänge zu den vier Motoranschlüssen.
+// GPIOs für die Motor-PWM.
 const int pwmFrontLeft  = 5;
 const int pwmFrontRight = 42;
 const int pwmRearLeft   = 10;
 const int pwmRearRight  = 41;
 
-// モータPWM周波数
-// Motor PWM Frequency
+// PWM-Frequenz für die Motoransteuerung.
+// Frequenz der Motor-PWM in Hertz.
 const int freq = 150000;
 
-// PWM分解能
-// PWM Resolution
+// Auflösung der PWM-Ausgabe.
+// PWM-Auflösung in Bit.
 const int resolution = 8;
 
-// モータチャンネルのアサイン
-// Motor Channel
+// Zuordnung der Hardware-PWM-Kanäle zu den Motoren.
+// PWM-Kanalnummern der Motoren.
 const int FrontLeft_motor  = 0;
 const int FrontRight_motor = 1;
 const int RearLeft_motor   = 2;
 const int RearRight_motor  = 3;
 
-// 制御周期
-// Control period
-float Control_period = 0.0025f;  // 400Hz
+// Zeitlicher Abstand der Regelzyklen.
+// Regelperiode in Sekunden.
+float Control_period = 0.0025f;  // 400 Regelzyklen pro Sekunde, entsprechend 2,5 ms pro Zyklus.
 
-// PID Gain
-// Rate control PID gain
+// Parameter der PID-Regler.
+// PID-Parameter der Drehratenregelung für Roll, Nick und Gier.
 const float Roll_rate_kp  = 0.65f;
 const float Roll_rate_ti  = 0.7f;
 const float Roll_rate_td  = 0.01;
@@ -89,93 +97,93 @@ const float Yaw_rate_ti  = 0.8f;
 const float Yaw_rate_td  = 0.01f;
 const float Yaw_rate_eta = 0.125f;
 
-// Angle control PID gain
-const float Rall_angle_kp  = 5.0f;  // 8.0
+// PID-Parameter der Winkelregelung für Roll und Nick.
+const float Rall_angle_kp  = 5.0f;  // Historischer Vergleichswert: 8.0.
 const float Rall_angle_ti  = 4.0f;
 const float Rall_angle_td  = 0.04f;
 const float Rall_angle_eta = 0.125f;
 
-const float Pitch_angle_kp  = 5.0f;  // 8.0
+const float Pitch_angle_kp  = 5.0f;  // Historischer Vergleichswert: 8.0.
 const float Pitch_angle_ti  = 4.0f;
 const float Pitch_angle_td  = 0.04f;
 const float Pitch_angle_eta = 0.125f;
 
-// Altitude control PID gain
-const float alt_kp     = 0.38f;  // 5.0//soso 0.5
-const float alt_ti     = 10.0f;  // 200.0//soso 10.0
-const float alt_td     = 0.5f;   // 0.5//soso 0.5
+// PID-Parameter der Höhen- und Vertikalgeschwindigkeitsregelung.
+const float alt_kp     = 0.38f;  // Historische Vergleichswerte: 5.0 und 0.5.
+const float alt_ti     = 10.0f;  // Historische Vergleichswerte: 200.0 und 10.0.
+const float alt_td     = 0.5f;   // Historischer Vergleichswert: 0.5.
 const float alt_eta    = 0.125f;
 const float alt_period = 0.0333;
 
-const float z_dot_kp  = 0.08f;  // 0.35//soso 0.1
-const float z_dot_ti  = 0.95f;  // 500.0//soso 0.95
-const float z_dot_td  = 0.08f;  // 0.15//1.0//soso 0.08
+const float z_dot_kp  = 0.08f;  // Historische Vergleichswerte: 0.35 und 0.1.
+const float z_dot_ti  = 0.95f;  // Historische Vergleichswerte: 500.0 und 0.95.
+const float z_dot_td  = 0.08f;  // Historische Vergleichswerte: 0.15, 1.0 und 0.08.
 const float z_dot_eta = 0.125f;
 
-const float Duty_bias_up   = 1.581f;  // Altitude Control parameter　Itolab 1.589 M5Stack 1.581
-const float Duty_bias_down = 1.578f;  // Auto landing  parameter Itolab 1.578 M5Stack 1.578
+const float Duty_bias_up   = 1.581f;  // Höhenregelparameter: Itolab 1.589, M5Stack 1.581.
+const float Duty_bias_down = 1.578f;  // Parameter für automatische Landung: Itolab und M5Stack jeweils 1.578.
 
-// Times
+// Zeitmessung für Regelperiode und Laufzeitdiagnose.
 volatile float Elapsed_time     = 0.0f;
 volatile float Old_Elapsed_time = 0.0f;
 volatile float Interval_time    = 0.0f;
 volatile uint32_t S_time = 0, E_time = 0, D_time = 0, Dt_time = 0;
 
-// Counter
+// Zähler für Kalibrierung und Regelabläufe.
 uint8_t AngleControlCounter   = 0;
 uint16_t RateControlCounter   = 0;
 uint16_t OffsetCounter        = 0;
 uint16_t Auto_takeoff_counter = 0;
 
-// Motor Duty
+// PWM-Tastverhältnisse der Motoren, normiert auf 0 bis 1.
 volatile float FrontRight_motor_duty = 0.0f;
 volatile float FrontLeft_motor_duty  = 0.0f;
 volatile float RearRight_motor_duty  = 0.0f;
 volatile float RearLeft_motor_duty   = 0.0f;
 
-// 制御目標
-// PID Control reference
-// 角速度目標値
-// Rate reference
+// Sollwerte der Flugregelung.
+// Sollwerte für die PID-Regler.
+// Gewünschte Winkelgeschwindigkeiten in rad/s.
+// Soll-Drehraten für Roll, Nick und Gier.
 volatile float Roll_rate_reference = 0.0f, Pitch_rate_reference = 0.0f, Yaw_rate_reference = 0.0f;
-// 角度目標値
-// Angle reference
+// Gewünschte Lagewinkel in Radiant.
+// Sollwinkel für die Stabilisierung.
 volatile float Roll_angle_reference = 0.0f, Pitch_angle_reference = 0.0f, Yaw_angle_reference = 0.0f;
-// 舵角指令値
-// Commanad
-// スロットル指令値
-// Throttle
+// Aus den Eingaben abgeleitete Steuergrößen.
+// Steuervorgaben der Flugregelung.
+// Vorgabe für den Gesamtschub.
+// Gas- beziehungsweise Schubvorgabe.
 volatile float Thrust_command = 0.0f, Thrust_command2 = 0.0f;
-// 角速度指令値
-// Rate command
+// Ausgangsgrößen der Drehratenregler.
+// Drehmomentanteile für die Motormischung.
 volatile float Roll_rate_command = 0.0f, Pitch_rate_command = 0.0f, Yaw_rate_command = 0.0f;
-// 角度指令値
-// Angle comannd
+// Aus den Steuerkanälen abgeleitete Winkelvorgaben.
+// Normierte Winkelvorgaben vor der Umrechnung in Sollwinkel.
 volatile float Roll_angle_command = 0.0f, Pitch_angle_command = 0.0f, Yaw_angle_command = 0.0f;
 
-// Offset
+// Versätze und Mittelpunkte zur Zentrierung der Steuerung.
 volatile float Roll_angle_offset = 0.0f, Pitch_angle_offset = 0.0f, Yaw_angle_offset = 0.0f;
 volatile float Elevator_center = 0.0f, Aileron_center = 0.0f, Rudder_center = 0.0f;
 
-// Machine state & flag
+// Betriebszustand und Statusmerker der Drohne.
 float Timevalue          = 0.0f;
 volatile uint8_t Mode    = INIT_MODE;
 volatile uint8_t OldMode = INIT_MODE;
 uint8_t Control_mode     = ANGLECONTROL;
-// volatile uint8_t LockMode=0;
+// Deaktivierter Diagnose- oder Alternativcode: volatile uint8_t LockMode=0;
 float Motor_on_duty_threshold         = 0.1f;
 float Angle_control_on_duty_threshold = 0.5f;
 int8_t BtnA_counter                   = 0;
 uint8_t BtnA_on_flag                  = 0;
 uint8_t BtnA_off_flag                 = 1;
 volatile uint8_t Loop_flag            = 0;
-// volatile uint8_t Angle_control_flag = 0;
+// Deaktivierter Diagnose- oder Alternativcode: volatile uint8_t Angle_control_flag = 0;
 uint8_t Stick_return_flag     = 0;
 uint8_t Throttle_control_mode = 0;
 uint8_t Landing_state         = 0;
 uint8_t OladRange0flag        = 0;
 
-// for flip
+// Zustände und Zähler für das Flip-Manöver.
 float FliRoll_rate_time          = 2.0;
 uint8_t Flip_flag                = 0;
 uint16_t Flip_counter            = 0;
@@ -183,14 +191,14 @@ float Flip_time                  = 2.0;
 volatile uint8_t Ahrs_reset_flag = 0;
 float T_flip;
 
-// PID object and etc.
+// Regler- und Filterobjekte.
 PID p_pid;
 PID q_pid;
 PID r_pid;
 PID phi_pid;
 PID theta_pid;
 PID psi_pid;
-// PID alt;
+// Deaktivierter Diagnose- oder Alternativcode: PID alt;
 PID alt_pid;
 PID z_dot_pid;
 Filter Thrust_filtered;
@@ -202,17 +210,17 @@ Filter Duty_rl;
 volatile float Thrust0 = 0.0;
 uint8_t Alt_flag       = 0;
 
-// 速度目標Z
+// Sollwert der vertikalen Geschwindigkeit in m/s.
 float Z_dot_ref = 0.0f;
 
-// 高度目標
+// Sollhöhe in Metern.
 const float Alt_ref0   = 0.5f;
 volatile float Alt_ref = Alt_ref0;
 
 uint8_t ahrs_reset_flag      = 0;
 uint8_t last_ahrs_reset_flag = 0;
 
-// Function declaration
+// Vorwärtsdeklarationen der Funktionen in dieser Datei.
 void init_pwm();
 void control_init();
 void variable_init(void);
@@ -232,19 +240,21 @@ float get_trim_duty(float voltage);
 void flip(void);
 float get_rate_ref(float x);
 
-// 割り込み関数
-// Intrupt function
+// Vom Hardwaretimer ausgelöste Unterbrechung.
+// Timer-Rückruf: nur den Merker für den nächsten Regelzyklus setzen.
 hw_timer_t* timer = NULL;
+// Kurzer Timer-Rückruf: einen Regelzyklus freigeben, ohne hier Sensoren oder Motoren zu bedienen.
 void IRAM_ATTR onTimer() {
     Loop_flag = 1;
 }
 
-// Initialize Multi copter
+// Drohne initialisieren; die Motoren bleiben bis zum Start im Parkzustand.
+// Initialisierungsreihenfolge: LEDs, Diagnose, Motor-PWM, Sensoren, Regler, Steuerquelle und Timer.
 void init_copter(void) {
-    // Initialize Mode
+    // Mit dem Initialisierungszustand beginnen.
     Mode = INIT_MODE;
 
-    // Initialaze LED function
+    // LED-Treiber und anfängliche Statusanzeige vorbereiten.
     led_init();
     esp_led(0x110000, 1);
     onboard_led1(WHITE, 1);
@@ -253,30 +263,30 @@ void init_copter(void) {
     led_show();
     led_show();
 
-    // Initialize Serial communication
+    // Serielle Diagnoseausgabe initialisieren.
     USBSerial.begin(115200);
     delay(1500);
     USBSerial.printf("Start StampFly!\r\n");
 
-    // Initialize PWM
+    // PWM-Hardware für die Motoren initialisieren.
     init_pwm();
     sensor_init();
     USBSerial.printf("Finish sensor init!\r\n");
 
-    // PID GAIN and etc. Init
+    // PID-Regler und Filter mit den vorgegebenen Parametern initialisieren.
     control_init();
 
-    // Initilize Radio control
+    // Gewählte Steuerquelle initialisieren: PC oder Atom-Joystick.
     rc_init();
 
-    // 割り込み設定
-    // Initialize intrupt
+    // Hardwaretimer für die zyklische Regelung konfigurieren.
+    // Timer-Unterbrechung einschalten.
     timer = timerBegin(0, 80, true);
     timerAttachInterrupt(timer, &onTimer, true);
     timerAlarmWrite(timer, 2500, true);
     timerAlarmEnable(timer);
 
-    // init button G0
+    // Hardwaretaster an GPIO 0 initialisieren.
     init_button();
 
     setup_pwm_buzzer();
@@ -286,11 +296,13 @@ void init_copter(void) {
     start_tone();
 }
 
-// Main loop
+// Hauptschleife der Flugregelung.
+// Ein Regelzyklus: Eingänge lesen, Zustand auswerten und passende Regelung ausführen. Ein Zyklus ist auf 2,5
+// ms ausgelegt; ein verpasster Timerimpuls wird nicht als zusätzlicher Zyklus nachgeholt.
 void loop_400Hz(void) {
     static uint8_t led = 1;
     float sense_time;
-    // 割り込みにより400Hzで以降のコードが実行
+    // Auf den Timer warten: der folgende Ablauf wird mit 400 Hz freigegeben.
     while (Loop_flag == 0);
     Loop_flag = 0;
 
@@ -300,15 +312,19 @@ void loop_400Hz(void) {
     Interval_time    = Elapsed_time - Old_Elapsed_time;
     Timevalue += 0.0025f;
 
-    // Read Sensor Value
+    // Sensorwerte lesen, filtern und die aktuelle Lage schätzen.
     sense_time       = sensor_read();
     uint32_t cs_time = micros();
 
-    // LED Drive
+#if STAMPFLY_PC_CONTROL
+    pc_comm_update();
+#endif
+
+    // LED-Anzeige entsprechend dem Flugzustand aktualisieren.
     led_drive();
-    // if (Interval_time>0.006)USBSerial.printf("%9.6f\n\r", Interval_time);
-    // USBSerial.printf("Mode=%d OverG=%d\n\r", Mode, OverG_flag);
-    // Begin Mode select
+    // Deaktivierter Diagnose- oder Alternativcode: if (Interval_time>0.006)USBSerial.printf("%9.6f\n\r", Interval_time);
+    // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("Mode=%d OverG=%d\n\r", Mode, OverG_flag);
+    // Anhand des aktuellen Betriebszustands den weiteren Ablauf wählen.
     if (Mode == INIT_MODE) {
         motor_stop();
         Elevator_center    = 0.0f;
@@ -322,38 +338,38 @@ void loop_400Hz(void) {
         return;
     } else if (Mode == AVERAGE_MODE) {
         motor_stop();
-        // Gyro offset Estimate
+        // Gyroskopversatz im Stillstand aus mehreren Messwerten schätzen.
         if (OffsetCounter < AVERAGENUM) {
             sensor_calc_offset_avarage();
             OffsetCounter++;
             return;
         }
-        // Mode change
+        // In den nächsten Betriebszustand wechseln.
         Mode   = PARKING_MODE;
         S_time = micros();
         return;
     } else if (Mode == FLIGHT_MODE) {
         Control_period = Interval_time;
 
-        // Judge Mode change
+        // Anforderungen und Schutzbedingungen für einen Zustandswechsel prüfen.
         if (judge_mode_change() == 1) Mode = AUTO_LANDING_MODE;
         if (rc_isconnected() == 0) Mode = AUTO_LANDING_MODE;
-        // if (Range0flag == 20) Mode = AUTO_LANDING_MODE;
+        // Deaktivierter Diagnose- oder Alternativcode: if (Range0flag == 20) Mode = AUTO_LANDING_MODE;
         if (OverG_flag == 1) Mode = PARKING_MODE;
         if (Mode != OldMode) ahrs_reset();
 
-        // Get command
+        // Steuerkanäle in Schub-, Winkel- und Drehratenvorgaben umsetzen.
         get_command();
 
-        // Angle Control
+        // Winkelstabilisierung: Lagefehler in Soll-Drehraten umrechnen.
         angle_control();
 
-        // Rate Control
+        // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
         rate_control();
     } else if (Mode == FLIP_MODE) {
         flip();
     } else if (Mode == PARKING_MODE) {
-        // Judge Mode change
+        // Anforderungen und Schutzbedingungen für einen Zustandswechsel prüfen.
         if (judge_mode_change() == 1) {
             for (int i = 0; i < 20; i++) {
                 ahrs_reset();
@@ -368,12 +384,12 @@ void loop_400Hz(void) {
             last_ahrs_reset_flag = ahrs_reset_flag;
         }
 
-        // Parking
+        // Parkmodus: Motoren abschalten und Flugzustände zurücksetzen.
         motor_stop();
         OverG_flag = 0;
         Thrust0    = 0.0;
         Alt_flag   = 0;
-        // flip reset
+        // Zustände und Zähler eines vorherigen Flips zurücksetzen.
         Roll_rate_reference  = 0;
         Ahrs_reset_flag      = 0;
         Flip_counter         = 0;
@@ -389,28 +405,32 @@ void loop_400Hz(void) {
         Duty_fl.reset();
         Duty_rr.reset();
         Duty_rl.reset();
-        // if(Mode != OldMode)ahrs_reset();
+        // Deaktivierter Diagnose- oder Alternativcode: if(Mode != OldMode)ahrs_reset();
     } else if (Mode == AUTO_LANDING_MODE) {
         if (auto_landing() == 1) Mode = PARKING_MODE;
         if (judge_mode_change() == 1) Mode = PARKING_MODE;
 
-        // Angle Control
+        // Winkelstabilisierung: Lagefehler in Soll-Drehraten umrechnen.
         angle_control();
 
-        // Rate Control
+        // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
         rate_control();
     }
 
-    //// Telemetry
-    // telemetry_fast();
+    // Telemetrie ausgeben; die PC-Variante verwendet stattdessen UDP-Statusantworten.
+    // Deaktivierter Diagnose- oder Alternativcode: telemetry_fast();
+#if !STAMPFLY_PC_CONTROL
     telemetry();
+#endif
 
     uint32_t ce_time = micros();
     Dt_time          = ce_time - cs_time;
-    OldMode          = Mode;  // Memory now mode
-    // End of Loop_400Hz function
+    OldMode          = Mode;  // Aktuellen Modus für die Erkennung späterer Zustandswechsel speichern.
+    // Ende eines Regelzyklus mit 400 Hz.
 }
 
+// Originales Roll-Manöver: kurzer Schubanstieg, vier Vierteldrehungen und Erholungsphase. Flip_counter zählt
+// Regelzyklen und wählt die jeweilige Phase.
 void flip(void) {
     float domega;
     float flip_delay;
@@ -419,77 +439,77 @@ void flip(void) {
     Control_period = Interval_time;
     Led_color      = FLIPCOLOR;
 
-    // Judge Mode change
+    // Anforderungen und Schutzbedingungen für einen Zustandswechsel prüfen.
     if (judge_mode_change() == 1) Mode = AUTO_LANDING_MODE;
     if (rc_isconnected() == 0) Mode = AUTO_LANDING_MODE;
     if (OverG_flag == 1) Mode = PARKING_MODE;
 
-    // Flip parameter set
+    // Parameter der ursprünglichen Flip-Sequenz festlegen.
     Flip_time            = 0.4;
     Pitch_rate_reference = 0.0;
-    domega               = 0.00217f * 8.0 * PI / Flip_time / Flip_time;  // 25->22->23->225->222->221->220
+    domega               = 0.00217f * 8.0 * PI / Flip_time / Flip_time;  // Historische Abstimmungsfolge des Herstellers: 25, 22, 23, 225, 222, 221, 220.
     flip_delay           = 180;
     flip_step            = (uint16_t)(Flip_time / 0.0025f);
     T_flip               = get_trim_duty(Voltage) * BATTERY_VOLTAGE;
 
-    // Flip Sequence
-    if (Flip_counter < flip_delay)  // 一時的な上昇
+    // Zeitlich gestaffelte Flip-Sequenz anhand des Zykluszählers ausführen.
+    if (Flip_counter < flip_delay)  // Vor dem Rollen kurz zusätzlichen Schub zum Steigen geben.
     {
         Flip_flag = 1;
-        // Roll_rate_reference = 0.0f;
+        // Deaktivierter Diagnose- oder Alternativcode: Roll_rate_reference = 0.0f;
         if (Voltage > 3.8)
             Thrust_command = T_flip + 0.17 * BATTERY_VOLTAGE;
         else
             Thrust_command = T_flip + 0.15 * BATTERY_VOLTAGE;
-        // Angle Control
+        // Winkelstabilisierung: Lagefehler in Soll-Drehraten umrechnen.
         Roll_angle_command  = 0.0;
         Pitch_angle_command = 0.0;
         angle_control();
-        // Rate Control
+        // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
         Yaw_rate_command = 0.0;
         rate_control();
         Flip_counter++;
-    } else if (Flip_counter < (flip_step / 4 + flip_delay))  // 宙返り開始(0deg-90deg)
+    } else if (Flip_counter < (flip_step / 4 + flip_delay))  // Beginn des Roll-Flips: von 0 bis 90 Grad.
     {
         Flip_flag      = 2;
-        Thrust_command = T_flip * 0.3f;  // 1.05//0.4
-        // Rate Control
+        Thrust_command = T_flip * 0.3f;  // Historische Vergleichswerte: 1.05 und 0.4.
+        // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
         Roll_rate_reference = Roll_rate_reference + domega;
         Pitch_rate_command  = 0.0;
         Yaw_rate_command    = 0.0;
         rate_control();
         Flip_counter++;
-    } else if (Flip_counter < (2 * flip_step / 4 + flip_delay))  // 宙返り(90deg-180deg)
+    } else if (Flip_counter < (2 * flip_step / 4 + flip_delay))  // Zweite Vierteldrehung: von 90 bis 180 Grad.
     {
         Flip_flag      = 3;
-        Thrust_command = T_flip * 0.15f;  // 1.0//0.2
-        // Rate Control
+        Thrust_command = T_flip * 0.15f;  // Historische Vergleichswerte: 1.0 und 0.2.
+        // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
         Roll_rate_reference = Roll_rate_reference + domega;
         Pitch_rate_command  = 0.0f;
         Yaw_rate_command    = 0.0f;
         rate_control();
         Flip_counter++;
-    } else if (Flip_counter < (3 * flip_step / 4 + flip_delay))  // 宙返り(180deg-270deg)
+    } else if (Flip_counter < (3 * flip_step / 4 + flip_delay))  // Dritte Vierteldrehung: von 180 bis 270 Grad.
     {
         Flip_flag      = 4;
-        Thrust_command = T_flip * 0.15f;  // 1.0//0.2
-        // Rate Control
+        Thrust_command = T_flip * 0.15f;  // Historische Vergleichswerte: 1.0 und 0.2.
+        // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
         Roll_rate_reference = Roll_rate_reference - domega;
         Pitch_rate_command  = 0.0f;
         Yaw_rate_command    = 0.0f;
         rate_control();
         Flip_counter++;
-    } else if (Flip_counter < (flip_step + flip_delay))  // 宙返り(270deg-360deg)
+    } else if (Flip_counter < (flip_step + flip_delay))  // Letzte Vierteldrehung: von 270 bis 360 Grad.
     {
         Flip_flag      = 5;
         Thrust_command = T_flip * 1.0f;
-        // Rate Control
+        // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
         Roll_rate_reference = Roll_rate_reference - domega;
         Pitch_rate_command  = 0.0f;
         Yaw_rate_command    = 0.0f;
         rate_control();
         Flip_counter++;
-    } else if (Flip_counter < (flip_step + flip_delay + 10))  // 元に戻す準備
+    } else if (Flip_counter < (flip_step + flip_delay + 10))  // Rückkehr zur normalen Stabilisierung vorbereiten.
     {
         Flip_flag = 6;
         if (Ahrs_reset_flag == 0) {
@@ -497,29 +517,29 @@ void flip(void) {
             ahrs_reset();
         }
         Thrust_command = T_flip + 0.18f * BATTERY_VOLTAGE;
-        // Rate Control
+        // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
         Roll_rate_reference = 0.0f;
         Pitch_rate_command  = 0.0f;
         Yaw_rate_command    = 0.0f;
         rate_control();
 
-        // Angle PID Reset
+        // Integrale und gespeicherte Fehler der Winkelregler zurücksetzen.
         phi_pid.reset();
         theta_pid.reset();
 
         Flip_counter++;
-    } else if (Flip_counter < (flip_step + flip_delay + 200))  // 連続Flipの抑制
+    } else if (Flip_counter < (flip_step + flip_delay + 200))  // Erholungsphase, in der weitere Flips unterdrückt werden.
     {
         Flip_flag = 0;
-        // Get command
+        // Steuerkanäle in Schub-, Winkel- und Drehratenvorgaben umsetzen.
         get_command();
-        // Angle Control
+        // Winkelstabilisierung: Lagefehler in Soll-Drehraten umrechnen.
         angle_control();
-        // Rate Control
+        // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
         rate_control();
         Flip_counter++;
     } else {
-        // Return to Flight Mode
+        // Nach dem Manöver in den normalen Flugmodus zurückkehren.
         Flip_flag       = 0;
         Ahrs_reset_flag = 0;
         Flip_counter    = 0;
@@ -527,8 +547,14 @@ void flip(void) {
     }
 }
 
+// PC-Betrieb: eine ausdrückliche Startanforderung im Parkmodus entnehmen. Joystick-Betrieb: den entprellten
+// Druck-/Loslassablauf des Aktivierungstasters auswerten.
 uint8_t judge_mode_change(void) {
-    // Ariming Button が押されて離されたかを確認
+#if STAMPFLY_PC_CONTROL
+    // Nur ausdrücklich starten; ein Landebefehl darf eine geparkte Drohne nicht starten.
+    return Mode == PARKING_MODE && pc_comm_takeoff_requested();
+#else
+    // Prüfen, ob der Aktivierungstaster gedrückt und anschließend losgelassen wurde.
     uint8_t state;
     static uint8_t chatter = 0;
     state                  = 0;
@@ -546,42 +572,44 @@ uint8_t judge_mode_change(void) {
         }
     }
     return state;
+#endif
 }
 
 ///////////////////////////////////////////////////////////////////
-//  PID control gain setting
+// Parameter der PID-Regelung festlegen.
 //
-//  Sets the gain of PID control.
+// Verstärkung, Zeitkonstanten und Abtastzeit der PID-Regler setzen.
 //
-//  Function usage
-//  PID.set_parameter(PGAIN, IGAIN, DGAIN, TC, STEP)
+// Verwendung der Parametrierungsfunktion:
+// Aufruf: PID.set_parameter(PGAIN, IGAIN, DGAIN, TC, STEP).
 //
-//  PGAIN: PID Proportional Gain
-//  IGAIN: PID Integral Gain
-//   *The larger the value of integral gain, the smaller the effect of integral control.
-//  DGAIN: PID Differential Gain
-//  TC:    Time constant for Differential control filter
-//  STEP:  Control period
+// PGAIN: proportionale Verstärkung Kp.
+// IGAIN: Integralzeit Ti, obwohl der historische Parametername von Verstärkung spricht.
+// Je größer Ti ist, desto schwächer wirkt der Integralanteil.
+// DGAIN: Vorhaltezeit Td für den Differentialanteil.
+// TC: Filterfaktor eta für den gefilterten Differentialanteil.
+// STEP: zeitlicher Abstand der Regelzyklen in Sekunden.
 //
-//  Example
-//  Set roll rate control PID gain
-//  p_pid.set_parameter(2.5, 10.0, 0.45, 0.01, 0.001);
+// Beispiel für einen Funktionsaufruf:
+// Parameter des Roll-Drehratenreglers setzen.
+// Deaktivierter Diagnose- oder Alternativcode: p_pid.set_parameter(2.5, 10.0, 0.45, 0.01, 0.001);
 
+// Reglerparameter und Filterzeitkonstanten einmalig auf die vorgesehenen Werte setzen.
 void control_init(void) {
-    // Rate control
+    // Innere Regelung der Winkelgeschwindigkeiten.
     p_pid.set_parameter(Roll_rate_kp, Roll_rate_ti, Roll_rate_td, Roll_rate_eta,
-                        Control_period);  // Roll rate control gain
+                        Control_period);  // Parameter für die Roll-Drehrate.
     q_pid.set_parameter(Pitch_rate_kp, Pitch_rate_ti, Pitch_rate_td, Pitch_rate_eta,
-                        Control_period);  // Pitch rate control gain
-    r_pid.set_parameter(Yaw_rate_kp, Yaw_rate_ti, Yaw_rate_td, Yaw_rate_eta, Control_period);  // Yaw rate control gain
+                        Control_period);  // Parameter für die Nick-Drehrate.
+    r_pid.set_parameter(Yaw_rate_kp, Yaw_rate_ti, Yaw_rate_td, Yaw_rate_eta, Control_period);  // Parameter für die Gier-Drehrate.
 
-    // Angle control
+    // Äußere Regelung der Lagewinkel.
     phi_pid.set_parameter(Rall_angle_kp, Rall_angle_ti, Rall_angle_td, Rall_angle_eta,
-                          Control_period);  // Roll angle control gain
+                          Control_period);  // Parameter für den Rollwinkel.
     theta_pid.set_parameter(Pitch_angle_kp, Pitch_angle_ti, Pitch_angle_td, Pitch_angle_eta,
-                            Control_period);  // Pitch angle control gain
+                            Control_period);  // Parameter für den Nickwinkel.
 
-    // Altitude control
+    // Regelung von Höhe und vertikaler Geschwindigkeit.
     alt_pid.set_parameter(alt_kp, alt_ti, alt_td, alt_eta, alt_period);
     z_dot_pid.set_parameter(z_dot_kp, z_dot_ti, z_dot_td, alt_eta, alt_period);
 
@@ -594,10 +622,12 @@ void control_init(void) {
 }
 ///////////////////////////////////////////////////////////////////
 
+// Empirische Grundschub-Kennlinie: das Tastverhältnis für Schweben aus der Akkuspannung schätzen.
 float get_trim_duty(float voltage) {
     return -0.2448f * voltage + 1.5892f;
 }
 
+// Joystick-Auslenkung von -1 bis 1 mit einer nichtlinearen Kennlinie in eine Soll-Drehrate umsetzen.
 float get_rate_ref(float x) {
     float ref;
     float h;
@@ -614,6 +644,8 @@ float get_rate_ref(float x) {
     return ref;
 }
 
+// Gemeinsame Steuerkanäle lesen: Gas oder Sollhöhenänderung, Roll-/Nickvorgabe und Gier-Drehrate ableiten. Im
+// PC-Betrieb wird hier auch eine einmalige Flip-Anforderung übernommen.
 void get_command(void) {
     static uint16_t stick_count = 0;
     static float auto_throttle  = 0.0f;
@@ -630,19 +662,19 @@ void get_command(void) {
     else
         Throttle_control_mode = 0;
 
-    // Thrust control
+    // Schubvorgabe aus dem Gas- beziehungsweise Höhenkanal berechnen.
     thlo = Stick[THROTTLE];
-    // thlo = thlo/throttle_limit;
+    // Deaktivierter Diagnose- oder Alternativcode: thlo = thlo/throttle_limit;
 
     if (Throttle_control_mode == 0) {
-        // Manual Throttle
+        // Manueller Gasmodus: Eingabe auf einen Schubwert abbilden.
         if (thlo < 0.0) thlo = 0.0;
         if (thlo > 1.0f) thlo = 1.0f;
-        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // 不感帯
+        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // Totbereich: kleine Eingaben um den Mittelpunkt ignorieren.
         th = (4.13e-3 + 3.3f * thlo - 5.44f * thlo * thlo + 3.13f * thlo * thlo * thlo) * BATTERY_VOLTAGE;
         Thrust_command = Thrust_filtered.update(th, Interval_time);
     } else if (Throttle_control_mode == 1) {
-        // Auto Throttle Altitude Control
+        // Automatische Höhenregelung mit geregeltem Schub.
         Alt_flag = 1;
         if (Auto_takeoff_counter < 500) {
             Thrust0 = (float)Auto_takeoff_counter / 1000.0;
@@ -655,8 +687,8 @@ void get_command(void) {
         } else
             Thrust0 = get_trim_duty(Voltage);
 
-        // Get Altitude ref
-        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // 不感帯
+        // Sollhöhe aus der vertikalen Steuereingabe fortschreiben und begrenzen.
+        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // Totbereich: kleine Eingaben um den Mittelpunkt ignorieren.
         Alt_ref = Alt_ref + thlo * 0.001;
         if (Alt_ref > ALT_REF_MAX) Alt_ref = ALT_REF_MAX;
         if (Alt_ref < ALT_REF_MIN) Alt_ref = ALT_REF_MIN;
@@ -677,27 +709,40 @@ void get_command(void) {
     } else if (Control_mode == RATECONTROL) {
         Roll_rate_reference  = get_rate_ref(Stick[AILERON]);
         Pitch_rate_reference = get_rate_ref(Stick[ELEVATOR]);
-        // USBSerial.printf("%9.6f\n\r", Pitch_rate_reference*180.0f/PI);
+        // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("%9.6f\n\r", Pitch_rate_reference*180.0f/PI);
     }
 
     Yaw_angle_command = Stick[RUDDER];
     if (Yaw_angle_command < -1.0f) Yaw_angle_command = -1.0f;
     if (Yaw_angle_command > 1.0f) Yaw_angle_command = 1.0f;
-    // Yaw control
+    // Gier-Eingabe in eine Soll-Drehrate um die Hochachse umsetzen.
     Yaw_rate_reference = 2.0f * PI * (Yaw_angle_command - Rudder_center);
 
-    // flip button check
-    if (Flip_flag == 0 /*&& Throttle_control_mode == 0*/) {
+    // Einmalige Anforderung zum Start eines Flips prüfen.
+#if STAMPFLY_PC_CONTROL
+    // PC-Anforderung einmalig entnehmen und die originale flip()-Sequenz starten.
+    if (Mode == FLIGHT_MODE && Flip_flag == 0 && pc_comm_flip_requested()) {
+        Flip_counter = 0;
+        Ahrs_reset_flag = 0;
+        Flip_flag = 1;
+        Mode = FLIP_MODE;
+    }
+#else
+    if (Flip_flag == 0 /* Deaktivierte Zusatzbedingung: && Throttle_control_mode == 0 */) {
         Flip_flag = get_flip_button();
         if (Flip_flag == 1) Mode = FLIP_MODE;
     }
+#endif
 }
 
 #if 0
+// Empirische Grundschub-Kennlinie: das Tastverhältnis für Schweben aus der Akkuspannung schätzen.
 float get_trim_duty(float voltage) {
     return -0.2448f * voltage + 1.5892f;
 }
 
+// Gemeinsame Steuerkanäle lesen: Gas oder Sollhöhenänderung, Roll-/Nickvorgabe und Gier-Drehrate ableiten. Im
+// PC-Betrieb wird hier auch eine einmalige Flip-Anforderung übernommen.
 void get_command(void) {
     static uint16_t stick_count = 0;
     static float auto_throttle  = 0.0f;
@@ -714,20 +759,20 @@ void get_command(void) {
     else
         Throttle_control_mode = 0;
 
-    // Thrust control
+    // Schubvorgabe aus dem Gas- beziehungsweise Höhenkanal berechnen.
     thlo = Stick[THROTTLE];
-    // thlo = thlo/throttle_limit;
+    // Deaktivierter Diagnose- oder Alternativcode: thlo = thlo/throttle_limit;
 
     if (Throttle_control_mode == 0) {
-        // Manual Throttle
+        // Manueller Gasmodus: Eingabe auf einen Schubwert abbilden.
         if (thlo < 0.0) thlo = 0.0;
         if (thlo > 1.0f) thlo = 1.0f;
-        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // 不感帯
-        // Throttle curve conversion　スロットルカーブ補正
+        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // Totbereich: kleine Eingaben um den Mittelpunkt ignorieren.
+        // Kennlinie zur Korrektur der manuellen Gasvorgabe.
         th             = (4.13e-3 + 3.3f * thlo - 5.44f * thlo * thlo + 3.13f * thlo * thlo * thlo) * BATTERY_VOLTAGE;
         Thrust_command = Thrust_filtered.update(th, Interval_time);
     } else if (Throttle_control_mode == 1) {
-        // Auto Throttle Altitude Control
+        // Automatische Höhenregelung mit geregeltem Schub.
         Alt_flag = 1;
         if (Auto_takeoff_counter < 500) {
             Thrust0 = (float)Auto_takeoff_counter / 1000.0;
@@ -740,8 +785,8 @@ void get_command(void) {
         } else
             Thrust0 = get_trim_duty(Voltage);
 
-        // Get Altitude ref
-        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // 不感帯
+        // Sollhöhe aus der vertikalen Steuereingabe fortschreiben und begrenzen.
+        if ((-0.2 < thlo) && (thlo < 0.2)) thlo = 0.0f;  // Totbereich: kleine Eingaben um den Mittelpunkt ignorieren.
         Alt_ref = Alt_ref + thlo * 0.001;
         if (Alt_ref > ALT_REF_MAX) Alt_ref = ALT_REF_MAX;
         if (Alt_ref < ALT_REF_MIN) Alt_ref = ALT_REF_MIN;
@@ -762,7 +807,7 @@ void get_command(void) {
     Yaw_angle_command = Stick[RUDDER];
     if (Yaw_angle_command < -1.0f) Yaw_angle_command = -1.0f;
     if (Yaw_angle_command > 1.0f) Yaw_angle_command = 1.0f;
-    // Yaw control
+    // Gier-Eingabe in eine Soll-Drehrate um die Hochachse umsetzen.
     Yaw_rate_reference = 2.0f * PI * (Yaw_angle_command - Rudder_center);
 
     if (Control_mode == RATECONTROL) {
@@ -770,16 +815,18 @@ void get_command(void) {
         Pitch_rate_reference = 240 * PI / 180 * Pitch_angle_command;
     }
 
-    // flip button check
-    if (Flip_flag == 0 /*&& Throttle_control_mode == 0*/) {
+    // Einmalige Anforderung zum Start eines Flips prüfen.
+    if (Flip_flag == 0 /* Deaktivierte Zusatzbedingung: && Throttle_control_mode == 0 */) {
         Flip_flag = get_flip_button();
         if (Flip_flag == 1) Mode = FLIP_MODE;
     }
 }
 #endif
 
+// Mit negativer Vertikalgeschwindigkeit landen. Rückgabe 1 meldet das Ende bei geringer geschätzter Höhe;
+// dann wechselt die Hauptschleife in den Parkmodus.
 uint8_t auto_landing(void) {
-    // Auto Landing
+    // Automatische Landung mit der vorhandenen Höhen- und Geschwindigkeitsregelung.
     uint8_t flag;
     static float auto_throttle;
     static uint16_t counter = 0;
@@ -793,11 +840,11 @@ uint8_t auto_landing(void) {
         for (uint8_t i = 0; i < 10; i++) old_alt[i] = Altitude2;
         Thrust0 = get_trim_duty(Voltage);
     }
-    if (old_alt[9] >= Altitude2)  // もし降下しなかったら、スロットル更に下げる
+    if (old_alt[9] >= Altitude2)  // Wenn die Höhe nicht abnimmt, den Grundschub weiter verringern.
     {
         Thrust0 = Thrust0 * 0.9999;
     }
-    if (Altitude2 < 0.15)  // 地面効果で降りなかった場合対策
+    if (Altitude2 < 0.15)  // In Bodennähe den Schub zusätzlich verringern, um Bodeneffekte auszugleichen.
     {
         Thrust0 = Thrust0 * 0.999;
     }
@@ -810,9 +857,9 @@ uint8_t auto_landing(void) {
     for (int i = 1; i < 10; i++) old_alt[i] = old_alt[i - 1];
     old_alt[0] = Altitude2;
 
-    // Thrust_command = Thrust_filtered.update(auto_throttle*BATTERY_VOLTAGE, Interval_time);
+    // Deaktivierter Diagnose- oder Alternativcode: Thrust_command = Thrust_filtered.update(auto_throttle*BATTERY_VOLTAGE, Interval_time);
 
-    // Get RPY command
+    // Vorgaben für Roll, Nick und Gier übernehmen.
     Roll_angle_command = 0.4 * Stick[AILERON];
     if (Roll_angle_command < -1.0f) Roll_angle_command = -1.0f;
     if (Roll_angle_command > 1.0f) Roll_angle_command = 1.0f;
@@ -823,7 +870,7 @@ uint8_t auto_landing(void) {
     Yaw_angle_command = Stick[RUDDER];
     if (Yaw_angle_command < -1.0f) Yaw_angle_command = -1.0f;
     if (Yaw_angle_command > 1.0f) Yaw_angle_command = 1.0f;
-    // Yaw control
+    // Gier-Eingabe in eine Soll-Drehrate um die Hochachse umsetzen.
     Yaw_rate_reference = 2.0f * PI * (Yaw_angle_command - Rudder_center);
 
     if (Control_mode == RATECONTROL) {
@@ -831,40 +878,42 @@ uint8_t auto_landing(void) {
         Pitch_rate_reference = get_rate_ref(Stick[ELEVATOR]);
     }
 
-    // USBSerial.printf("thro=%9.6f Alt=%9.6f state=%d flag=%d\r\n",auto_throttle, Altitude2, Landing_state, flag);
+    // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("thro=%9.6f Alt=%9.6f state=%d flag=%d\r\n",auto_throttle, Altitude2, Landing_state, flag);
     return flag;
 }
 
+// Innerer Regelkreis: Drehratenfehler nachführen, gegebenenfalls vertikalen Schub regeln und die vier
+// Motorwerte mischen. Die Ausgabe wird begrenzt und bei gesetztem Überlastmerker abgeschaltet.
 void rate_control(void) {
     float p_rate, q_rate, r_rate;
     float p_ref, q_ref, r_ref;
     float p_err, q_err, r_err, z_dot_err;
 
-    // Rate Control
+    // Drehratenregelung: Soll-Drehraten nachführen und Motorwerte berechnen.
     if ((Thrust_command / BATTERY_VOLTAGE < Motor_on_duty_threshold) && (Flip_flag == 0)) {
         reset_rate_control();
     } else {
-        // Control angle velocity
+        // Winkelgeschwindigkeiten mit den inneren PID-Reglern nachführen.
         p_rate = Roll_rate;
         q_rate = Pitch_rate;
         r_rate = Yaw_rate;
 
-        // Get reference
+        // Sollwerte der Drehraten übernehmen.
         p_ref = Roll_rate_reference;
         q_ref = Pitch_rate_reference;
         r_ref = Yaw_rate_reference;
 
-        // Error
+        // Regelfehler: Sollwert minus gemessener Istwert.
         p_err = p_ref - p_rate;
         q_err = q_ref - q_rate;
         r_err = r_ref - r_rate;
 
-        // Rate Control PID
+        // PID-Regler für Roll-, Nick- und Gier-Drehrate auswerten.
         Roll_rate_command  = p_pid.update(p_err, Interval_time);
         Pitch_rate_command = q_pid.update(q_err, Interval_time);
         Yaw_rate_command   = r_pid.update(r_err, Interval_time);
 
-        // Altutude Control
+        // Höhenregelung über den Sollwert der vertikalen Geschwindigkeit.
         if (Alt_flag == 1 && Flip_flag == 0) {
             z_dot_err      = Z_dot_ref - Alt_velocity;
             Thrust_command = Thrust_filtered.update(
@@ -875,12 +924,12 @@ void rate_control(void) {
             z_dot_err      = -0.15 - Alt_velocity;
             Thrust_command = Thrust_filtered.update(
                 (Thrust0 + z_dot_pid.update(z_dot_err, Interval_time)) * BATTERY_VOLTAGE, Interval_time);
-            // if (Thrust_command/BATTERY_VOLTAGE > Thrust0*1.1f ) Thrust_command = BATTERY_VOLTAGE*Thrust0*1.1f;
-            // if (Thrust_command/BATTERY_VOLTAGE < Thrust0*0.9f ) Thrust_command = BATTERY_VOLTAGE*Thrust0*0.9f;
+            // Deaktivierter Diagnose- oder Alternativcode: if (Thrust_command/BATTERY_VOLTAGE > Thrust0*1.1f ) Thrust_command = BATTERY_VOLTAGE*Thrust0*1.1f;
+            // Deaktivierter Diagnose- oder Alternativcode: if (Thrust_command/BATTERY_VOLTAGE < Thrust0*0.9f ) Thrust_command = BATTERY_VOLTAGE*Thrust0*0.9f;
         }
 
-        // Motor Control
-        // 正規化Duty
+        // Gesamtschub und Drehmomentanteile auf die vier Motoren verteilen.
+        // Motorwerte auf normierte PWM-Tastverhältnisse umrechnen.
         FrontRight_motor_duty = Duty_fr.update(
             (Thrust_command + (-Roll_rate_command + Pitch_rate_command + Yaw_rate_command) * 0.25f) / BATTERY_VOLTAGE,
             Interval_time);
@@ -909,7 +958,7 @@ void rate_control(void) {
         if (RearLeft_motor_duty < minimum_duty) RearLeft_motor_duty = minimum_duty;
         if (RearLeft_motor_duty > maximum_duty) RearLeft_motor_duty = maximum_duty;
 
-        // Duty set
+        // Die berechneten Tastverhältnisse an die Motor-PWM übergeben.
         if (OverG_flag == 0) {
             set_duty_fr(FrontRight_motor_duty);
             set_duty_fl(FrontLeft_motor_duty);
@@ -921,12 +970,14 @@ void rate_control(void) {
             RearRight_motor_duty  = 0.0;
             RearLeft_motor_duty   = 0.0;
             motor_stop();
-            // OverG_flag=0;
+            // Deaktivierter Diagnose- oder Alternativcode: OverG_flag=0;
             Mode = PARKING_MODE;
         }
     }
 }
 
+// Motoren und gespeicherte Zustände der Drehratenregler zurücksetzen; aktuelle Gier-Vorgabe als Bezug
+// übernehmen.
 void reset_rate_control(void) {
     motor_stop();
     FrontRight_motor_duty = 0.0;
@@ -946,7 +997,7 @@ void reset_rate_control(void) {
     Pitch_rate_reference = 0.0f;
     Yaw_rate_reference   = 0.0f;
     Rudder_center        = Yaw_angle_command;
-    // angle control value reset
+    // Zustände und Versätze der Winkelregelung zurücksetzen.
     Roll_rate_reference  = 0.0f;
     Pitch_rate_reference = 0.0f;
     phi_pid.reset();
@@ -959,19 +1010,20 @@ void reset_rate_control(void) {
     Pitch_angle_offset = 0;
 }
 
+// Winkelregler zurücksetzen und Bezugswerte für einen möglichst sprungarmen Übergang übernehmen.
 void reset_angle_control(void) {
     Roll_rate_reference  = 0.0f;
     Pitch_rate_reference = 0.0f;
     phi_pid.reset();
     theta_pid.reset();
-    // Alt_ref_filter.reset();
+    // Deaktivierter Diagnose- oder Alternativcode: Alt_ref_filter.reset();
     phi_pid.set_error(Roll_angle_reference);
     theta_pid.set_error(Pitch_angle_reference);
     Flip_flag    = 0;
     Flip_counter = 0;
     /////////////////////////////////////
-    // 以下の処理で、角度制御が有効になった時に
-    // 急激な目標値が発生して機体が不安定になるのを防止する
+    // Beim Aktivieren der Winkelregelung die aktuellen Vorgaben als Bezug verwenden,
+    // damit sprunghafte Sollwertänderungen die Drohne nicht destabilisieren.
     Aileron_center     = Roll_angle_command;
     Elevator_center    = Pitch_angle_command;
     Roll_angle_offset  = 0;
@@ -979,28 +1031,30 @@ void reset_angle_control(void) {
     /////////////////////////////////////
 }
 
+// Äußerer Regelkreis: Lagewinkelfehler in Soll-Drehraten umsetzen. Bei aktiver Höhenregelung zusätzlich eine
+// vertikale Sollgeschwindigkeit bestimmen.
 void angle_control(void) {
     float phi_err, theta_err, alt_err;
     static uint8_t cnt   = 0;
     static float timeval = 0.0f;
-    // flip
+    // Vorbereitung beziehungsweise Zustand des Flip-Manövers.
     uint16_t flip_delay = 150;
     uint16_t flip_step;
     float domega;
 
-    // PID Control
+    // PID-Regelung der Lagewinkel.
     if (Thrust_command / BATTERY_VOLTAGE < Motor_on_duty_threshold) {
-        // Initialize
+        // Reglerzustände initialisieren beziehungsweise zurücksetzen.
         reset_angle_control();
     } else {
-        // Altitude Control PID
+        // Höhenfehler in eine gewünschte Vertikalgeschwindigkeit umrechnen.
         alt_err = Alt_ref - Altitude2;
         if (Alt_flag >= 1) Z_dot_ref = alt_pid.update(alt_err, Interval_time);
 
         if (Control_mode == ANGLECONTROL) {
-            // Angle Control
-            // Led_color = RED;
-            // Get Roll and Pitch angle ref
+            // Winkelstabilisierung: Lagefehler in Soll-Drehraten umrechnen.
+            // Deaktivierter Diagnose- oder Alternativcode: Led_color = RED;
+            // Sollwinkel für Roll und Nick berechnen und auf maximal 30 Grad begrenzen.
             Roll_angle_reference  = 0.5f * PI * (Roll_angle_command - Aileron_center);
             Pitch_angle_reference = 0.5f * PI * (Pitch_angle_command - Elevator_center);
             if (Roll_angle_reference > (30.0f * PI / 180.0f)) Roll_angle_reference = 30.0f * PI / 180.0f;
@@ -1008,30 +1062,35 @@ void angle_control(void) {
             if (Pitch_angle_reference > (30.0f * PI / 180.0f)) Pitch_angle_reference = 30.0f * PI / 180.0f;
             if (Pitch_angle_reference < -(30.0f * PI / 180.0f)) Pitch_angle_reference = -30.0f * PI / 180.0f;
 
-            // Error
+            // Regelfehler: Sollwert minus gemessener Istwert.
             phi_err   = Roll_angle_reference - (Roll_angle - Roll_angle_offset);
             theta_err = Pitch_angle_reference - (Pitch_angle - Pitch_angle_offset);
 
-            // Angle Control PID
+            // Winkelregler erzeugen Soll-Drehraten für die innere Regelung.
             Roll_rate_reference  = phi_pid.update(phi_err, Interval_time);
             Pitch_rate_reference = theta_pid.update(theta_err, Interval_time);
         }
     }
 }
 
+// Normiertes Tastverhältnis in einen 8-Bit-PWM-Wert für den Motor vorn rechts umrechnen.
 void set_duty_fr(float duty) {
     ledcWrite(FrontRight_motor, (uint32_t)(255 * duty));
 }
+// Normiertes Tastverhältnis in einen 8-Bit-PWM-Wert für den Motor vorn links umrechnen.
 void set_duty_fl(float duty) {
     ledcWrite(FrontLeft_motor, (uint32_t)(255 * duty));
 }
+// Normiertes Tastverhältnis in einen 8-Bit-PWM-Wert für den Motor hinten rechts umrechnen.
 void set_duty_rr(float duty) {
     ledcWrite(RearRight_motor, (uint32_t)(255 * duty));
 }
+// Normiertes Tastverhältnis in einen 8-Bit-PWM-Wert für den Motor hinten links umrechnen.
 void set_duty_rl(float duty) {
     ledcWrite(RearLeft_motor, (uint32_t)(255 * duty));
 }
 
+// Vier getrennte Motor-PWM-Kanäle konfigurieren und ihren GPIOs zuordnen.
 void init_pwm(void) {
     ledcSetup(FrontLeft_motor, freq, resolution);
     ledcSetup(FrontRight_motor, freq, resolution);
@@ -1043,6 +1102,8 @@ void init_pwm(void) {
     ledcAttachPin(pwmRearRight, RearRight_motor);
 }
 
+// Aktivierungstaster des Joysticks über mehrere Regelzyklen entprellen; die PC-Variante verwendet
+// ausdrückliche Befehle.
 uint8_t get_arming_button(void) {
     static int8_t chatta = 0;
     static uint8_t state = 0;
@@ -1062,6 +1123,8 @@ uint8_t get_arming_button(void) {
     return state;
 }
 
+// Flip-Taster des ursprünglichen Joysticks entprellen. Der PC verwendet stattdessen eine nummerierte
+// Einmalanforderung.
 uint8_t get_flip_button(void) {
     static int8_t chatta = 0;
     uint8_t state;
@@ -1080,6 +1143,7 @@ uint8_t get_flip_button(void) {
     return state;
 }
 
+// Alle vier Motor-PWM-Ausgaben auf null setzen.
 void motor_stop(void) {
     set_duty_fr(0.0);
     set_duty_fl(0.0);

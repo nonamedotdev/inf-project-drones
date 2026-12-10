@@ -1,4 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0+ OR BSD-3-Clause */
+
+/*
+ * Deutscher Überblick: Herstellertreiber für die VL53L3CX-ToF-Abstandssensoren.
+ * Aufgabe dieser Datei: Grundlegende Typen, Kompatibilitätsdefinitionen oder Konfiguration des Sensortreibers.
+ * Die Firmware nutzt die öffentliche API über src/tof.cpp; Ergebnisse werden dort in Millimetern gelesen.
+ * Detaillierte Herstellerkommentare und Lizenzhinweise bleiben im Original erhalten.
+ */
+
 /******************************************************************************
  * Copyright (c) 2020, STMicroelectronics - All Rights Reserved
 

@@ -36,6 +36,14 @@
 *
 */
 
+/*
+ * Deutscher Überblick: BMI270-Herstellertreiber für Beschleunigungssensor und Gyroskop.
+ * Aufgabe dieser Datei: Alternative BMI270-Konfiguration mit großem FIFO-Messpuffer.
+ * Die Firmware verwendet diese Bibliothek über src/imu.cpp und common.h.
+ * Detaillierte Herstellerkommentare und Lizenzhinweise bleiben im Original erhalten.
+ */
+
+
 /***************************************************************************/
 
 /*!             Header files

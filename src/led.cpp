@@ -23,6 +23,13 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Statusanzeige mit zwei RGB-LEDs auf der Drohnenplatine und einer LED am StampS3.
+ * Die Hilfsfunktionen ändern zunächst nur den Farbpuffer; erst led_show() überträgt ihn.
+ * led_drive() entscheidet abhängig vom Betriebszustand und der Unterspannung über die Anzeige.
+ */
+
+
 #include "led.hpp"
 #include "sensor.hpp"
 #include "rc.hpp"
@@ -40,16 +47,19 @@ void onboard_led1(CRGB p, uint8_t state);
 void onboard_led2(CRGB p, uint8_t state);
 void esp_led(CRGB p, uint8_t state);
 
+// FastLED-Puffer für zwei Platinen-LEDs und die Stamp-LED registrieren.
 void led_init(void) {
     FastLED.addLeds<WS2812, PIN_LED_ONBORD, GRB>(led_onboard, 2);
     FastLED.addLeds<WS2812, PIN_LED_ESP, GRB>(led_esp, 1);
     FastLED.setBrightness(15);
 }
 
+// Alle aktuell vorbereiteten LED-Farben gemeinsam an die Hardware übertragen.
 void led_show(void) {
     FastLED.show(32);
 }
 
+// Statusfarben abhängig von Betriebszustand, Regelmodus und Unterspannung wählen und ausgeben.
 void led_drive(void) {
     if (Mode == AVERAGE_MODE) {
         onboard_led1(PERPLE, 1);
@@ -60,14 +70,14 @@ void led_drive(void) {
     } else if (Mode == FLIGHT_MODE) {
         if (Control_mode == ANGLECONTROL) {
             if (Flip_flag == 0)
-                Led_color = YELLOW;  // スタビライズモード・マニュアル飛行では黄色
+                Led_color = YELLOW;  // Gelb für stabilisierten Flug im Winkelmodus.
             else
-                Led_color = 0xFF9933;  // 宙返りではオレンジ？
+                Led_color = 0xFF9933;  // Orange für das Flip-Manöver.
         } else
-            Led_color = 0xDC669B;  // アクロモード
+            Led_color = 0xDC669B;  // Farbe des Drehratenmodus (Akro-Modus).
 
-        if (Throttle_control_mode == 1) Led_color = 0xc71585;  // 高度制御初期
-        if (Alt_flag >= 1) Led_color = 0x331155;               // 高度制御モードではピンク
+        if (Throttle_control_mode == 1) Led_color = 0xc71585;  // Anfangszustand der Höhenregelung anzeigen.
+        if (Alt_flag >= 1) Led_color = 0x331155;               // Aktive Höhenregelung farblich kennzeichnen.
         if (Rc_err_flag == 1) Led_color = 0xff0000;
 
         if (Under_voltage_flag < UNDER_VOLTAGE_COUNT) {
@@ -79,22 +89,22 @@ void led_drive(void) {
         }
     } else if (Mode == PARKING_MODE) {
         if (Under_voltage_flag < UNDER_VOLTAGE_COUNT) {
-            // イルミネーション
-            if (LedBlinkCounter == 0) {  //<10
+            // Wechselnde Farben im Parkmodus.
+            if (LedBlinkCounter == 0) {  // Historischer Vergleichswert für die Blinkgrenze: kleiner als 10.
                 if (Led_color2 & 0x800000)
                     Led_color2 = (Led_color2 << 1) | 1;
                 else
                     Led_color2 = Led_color2 << 1;
                 onboard_led1(Led_color2, 1);
                 onboard_led2(Led_color2, 1);
-                // if (Under_voltage_flag < UNDER_VOLTAGE_COUNT) {onboard_led1(Led_color2, 1);onboard_led2(Led_color2,
-                // 1);} else onboard_led(POWEROFFCOLOR,1);
+                // Deaktivierter Diagnose- oder Alternativcode: if (Under_voltage_flag < UNDER_VOLTAGE_COUNT) {onboard_led1(Led_color2, 1);onboard_led2(Led_color2,
+                // Deaktivierter Diagnose- oder Alternativcode: 1);} else onboard_led(POWEROFFCOLOR,1);
                 LedBlinkCounter++;
             }
             LedBlinkCounter++;
             if (LedBlinkCounter > 20) LedBlinkCounter = 0;
         } else {
-            // 水色点滅
+            // Hellblaues Blinken als Unterspannungsanzeige.
             if (LedBlinkCounter < 10) {
                 onboard_led1(POWEROFFCOLOR, 1);
                 onboard_led2(POWEROFFCOLOR, 1);
@@ -107,11 +117,12 @@ void led_drive(void) {
         }
     }
 
-    // LED show
+    // Den vorbereiteten LED-Puffer an die Hardware übertragen.
     led_show();
-    // FastLED.show(128);
+    // Deaktivierter Diagnose- oder Alternativcode: FastLED.show(128);
 }
 
+// Farbe der ersten Platinen-LED im Puffer setzen; state = 0 schaltet sie aus.
 void onboard_led1(CRGB p, uint8_t state) {
     if (state == 1) {
         led_onboard[0] = p;
@@ -121,6 +132,7 @@ void onboard_led1(CRGB p, uint8_t state) {
     return;
 }
 
+// Farbe der zweiten Platinen-LED im Puffer setzen; state = 0 schaltet sie aus.
 void onboard_led2(CRGB p, uint8_t state) {
     if (state == 1) {
         led_onboard[1] = p;
@@ -130,6 +142,7 @@ void onboard_led2(CRGB p, uint8_t state) {
     return;
 }
 
+// Farbe der Stamp-LED im Puffer setzen; die tatsächliche Ausgabe erfolgt erst über led_show().
 void esp_led(CRGB p, uint8_t state) {
     if (state == 1)
         led_esp[0] = p;

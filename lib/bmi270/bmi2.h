@@ -36,6 +36,14 @@
 *
 */
 
+/*
+ * Deutscher Überblick: BMI270-Herstellertreiber für Beschleunigungssensor und Gyroskop.
+ * Aufgabe dieser Datei: Gemeinsame Registerzugriffe und Sensorfunktionen der BMI2-Familie.
+ * Die Firmware verwendet diese Bibliothek über src/imu.cpp und common.h.
+ * Detaillierte Herstellerkommentare und Lizenzhinweise bleiben im Original erhalten.
+ */
+
+
 /*!
  * @defgroup bmi2xy BMI2XY
  */

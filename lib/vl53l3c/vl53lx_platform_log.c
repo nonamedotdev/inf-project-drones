@@ -1,4 +1,10 @@
 /*
+ * Deutscher Überblick: Herstellertreiber für die VL53L3CX-ToF-Abstandssensoren.
+ * Aufgabe dieser Datei: Plattformabhängige Anbindung: Buszugriffe, Zeitmessung, Gerätedaten oder Diagnose.
+ * Die Firmware nutzt die öffentliche API über src/tof.cpp; Ergebnisse werden dort in Millimetern gelesen.
+ * Detaillierte Herstellerkommentare und Lizenzhinweise bleiben im Original erhalten.
+ */
+/*
  * COPYRIGHT (C) STMicroelectronics 2015. All rights reserved.
  *
  * This software is the confidential and proprietary information of

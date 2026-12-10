@@ -32,6 +32,14 @@
   ******************************************************************************
   */
 
+/*
+ * Deutscher Überblick: Herstellertreiber für die VL53L3CX-ToF-Abstandssensoren.
+ * Aufgabe dieser Datei: Grundlegende Typen, Kompatibilitätsdefinitionen oder Konfiguration des Sensortreibers.
+ * Die Firmware nutzt die öffentliche API über src/tof.cpp; Ergebnisse werden dort in Millimetern gelesen.
+ * Detaillierte Herstellerkommentare und Lizenzhinweise bleiben im Original erhalten.
+ */
+
+
 /* Define to prevent recursive inclusion -------------------------------------*/
 #ifndef __STM32xxx_HAL_H
 #define __STM32xxx_HAL_H

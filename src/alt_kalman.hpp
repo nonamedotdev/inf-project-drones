@@ -23,44 +23,53 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Höhenfilter mit drei Zuständen: Vertikalgeschwindigkeit, Höhe und Beschleunigungsversatz.
+ * Er kombiniert eine Bewegungsvorhersage mit Abstandsmessungen.
+ * Größen mit abschließendem Unterstrich sind Vorhersagen; die Matrix P beschreibt deren Unsicherheit.
+ */
+
+
 #ifndef ALT_KALMAN_HPP
 #define ALT_KALMAN_HPP
 
 class Mat {};
 
+// Alle Matrixformeln werden in alt_kalman.cpp direkt ausgeschrieben; eine allgemeine
+// Matrixbibliothek ist für diese feste Anzahl von drei Zuständen nicht nötig.
 class Alt_kalman {
-    // accel
+    // Vertikale Beschleunigung.
     float accel = 0.0;
 
-    // state
+    // Zustände: vertikale Geschwindigkeit, Höhe und Beschleunigungsversatz.
     float velocity = 0.0, altitude = 0.0, bias = 0.0;
     float velocity_, altitude_, bias_;
     float true_v;
 
-    // Sensor
+    // Höhenmesswert des Abstandssensors.
     float z_sens;
 
-    // Bias beta
+    // Abklingfaktor beta für das Modell des Beschleunigungsversatzes.
     float beta = -0.01;
 
-    // Kalman Gain
+    // Kalman-Verstärkungen: Gewichtung der Messwertkorrektur für die drei Zustände.
     float k1, k2, k3;
 
-    // F
+    // Systemmatrix F: Entwicklung der Zustände zwischen zwei Messzeitpunkten.
     float f11 = 1.0, f12 = 0.0, f13 = -step;
     float f21 = step, f22 = 1.0, f23 = 0.0;
     float f31 = 0.0, f32 = 0.0, f33 = 1 + beta * step;
 
-    // B
+    // Eingangsmatrix B: Einfluss von Beschleunigung und Modellstörungen.
     float b11 = step, b12 = 0.0;
     float b21 = 0.0, b22 = 0.0;
     float b31 = 0.0, b32 = step;
 
-    // H
+    // Messmatrix H: der Abstandssensor beobachtet die Höhe.
     float h1 = 0.0, h2 = 1.0, h3 = 0.0;
     ;
 
-    // P
+    // Kovarianzmatrix P: Unsicherheit der geschätzten Zustände.
     float p11 = 100.0, p12 = 0.0, p13 = 0.0;
     float p21 = 0.0, p22 = 100.0, p23 = 0.0;
     float p31 = 0.0, p32 = 0.0, p33 = 100.0;
@@ -69,23 +78,26 @@ class Alt_kalman {
     float p21_, p22_, p23_;
     float p31_, p32_, p33_;
 
-    // Q
-    float q1 = 0.1 * 0.1, q2 = (1.0) * (1.0);  // q1=1.0*1.0 q2=1.0*1.0
+    // Prozessrauschen Q: Unsicherheit des Bewegungsmodells.
+    float q1 = 0.1 * 0.1, q2 = (1.0) * (1.0);  // Historische Vergleichswerte: q1 = 1.0 * 1.0 und q2 = 1.0 * 1.0.
 
-    // R
-    // float R = 0.004*0.004;
+    // Messrauschen R: angenommene Varianz der Höhenmessung.
+    // Deaktivierter Diagnose- oder Alternativcode: float R = 0.004*0.004;
     float R = 0.004 * 0.004;
 
    public:
-    // step
+    // Zeit zwischen zwei Aktualisierungen in Sekunden.
     float step = 1.0 / 400.0;
-    // state
+    // Zustände: vertikale Geschwindigkeit, Höhe und Beschleunigungsversatz.
     float Velocity = 0.0, Altitude = 0.0, Bias = 0.0;
 
-    // Method
+    // Öffentliche Methoden des Höhenfilters.
     Alt_kalman();
+    // Messhöhe, übergebene Vertikalbeschleunigung und Zeitabstand der Aktualisierung übernehmen.
     void update(float z_sens, float accel, float h);
+    // Internen Geschwindigkeitszustand vorgeben.
     void set_vel(float v);
+    // Unsicherheit und öffentliche Ausgabewerte zurücksetzen; siehe Implementierung für interne Zustände.
     void reset(void);
 };
 

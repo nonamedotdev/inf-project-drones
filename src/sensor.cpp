@@ -23,6 +23,13 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Sensorverarbeitung: BMI270 für Beschleunigung und Drehraten, ToF-Sensoren für Abstand und INA3221 für Akkuspannung.
+ * Achsen werden in das Koordinatensystem der Drohne umgerechnet.
+ * Lagewinkel werden in Radiant, Drehraten in rad/s und Höhen in Metern an die Flugregelung übergeben.
+ */
+
+
 #include "sensor.hpp"
 #include "imu.hpp"
 #include "tof.hpp"
@@ -31,7 +38,7 @@
 Madgwick Drone_ahrs;
 Alt_kalman EstimatedAltitude;
 
-INA3221 ina3221(INA3221_ADDR40_GND);  // Set I2C address to 0x40 (A0 pin -> GND)
+INA3221 ina3221(INA3221_ADDR40_GND);  // I2C-Adresse 0x40 verwenden; der Adresspin A0 liegt auf Masse.
 Filter acc_filter;
 Filter az_filter;
 Filter voltage_filter;
@@ -44,7 +51,7 @@ Filter raw_gy_filter;
 Filter raw_gz_filter;
 Filter alt_filter;
 
-// Sensor data
+// Messwerte, gefilterte Zustände und Kalibrierversätze der Sensoren.
 volatile float Roll_angle = 0.0f, Pitch_angle = 0.0f, Yaw_angle = 0.0f;
 volatile float Roll_rate, Pitch_rate, Yaw_rate;
 volatile float Roll_rate_offset = 0.0f, Pitch_rate_offset = 0.0f, Yaw_rate_offset = 0.0f;
@@ -69,21 +76,22 @@ volatile uint16_t Offset_counter = 0;
 
 volatile float Voltage;
 float Acc_norm = 0.0f;
-// quat_t Quat;
+// Deaktivierter Diagnose- oder Alternativcode: quat_t Quat;
 float Over_g = 0.0f, Over_rate = 0.0f;
 uint8_t OverG_flag                  = 0;
 uint8_t Range0flag                  = 0;
 volatile uint8_t Under_voltage_flag = 0;
-// volatile uint8_t ToF_bottom_data_ready_flag;
-// volatile uint16_t Range=1000;
+// Deaktivierter Diagnose- oder Alternativcode: volatile uint8_t ToF_bottom_data_ready_flag;
+// Deaktivierter Diagnose- oder Alternativcode: volatile uint16_t Range=1000;
 
+// I2C-Adressen auf Wire1 abfragen und die Anzahl antwortender Geräte zurückgeben.
 uint8_t scan_i2c() {
     USBSerial.println("I2C scanner. Scanning ...");
     delay(50);
     byte count = 0;
     for (uint8_t i = 1; i < 127; i++) {
-        Wire1.beginTransmission(i);        // Begin I2C transmission Address (i)
-        if (Wire1.endTransmission() == 0)  // Receive 0 = success (ACK response)
+        Wire1.beginTransmission(i);        // I2C-Übertragung an die jeweils geprüfte Adresse beginnen.
+        if (Wire1.endTransmission() == 0)  // Rückgabe null bedeutet: ein Gerät bestätigt diese Adresse.
         {
             USBSerial.print("Found address: ");
             USBSerial.print(i, DEC);
@@ -94,11 +102,12 @@ uint8_t scan_i2c() {
         }
     }
     USBSerial.print("Found ");
-    USBSerial.print(count, DEC);  // numbers of devices
+    USBSerial.print(count, DEC);  // Anzahl der gefundenen Geräte ausgeben.
     USBSerial.println(" device(s).");
     return count;
 }
 
+// Aufgesammelte Kalibrierversätze und den Kalibrierzähler löschen.
 void sensor_reset_offset(void) {
     Roll_rate_offset  = 0.0f;
     Pitch_rate_offset = 0.0f;
@@ -107,6 +116,7 @@ void sensor_reset_offset(void) {
     Offset_counter    = 0;
 }
 
+// Laufenden Mittelwert der Rohmessungen im Stillstand zur Versatzbestimmung aktualisieren.
 void sensor_calc_offset_avarage(void) {
     Roll_rate_offset  = (Offset_counter * Roll_rate_offset + Roll_rate_raw) / (Offset_counter + 1);
     Pitch_rate_offset = (Offset_counter * Pitch_rate_offset + Pitch_rate_raw) / (Offset_counter + 1);
@@ -116,18 +126,22 @@ void sensor_calc_offset_avarage(void) {
     Offset_counter++;
 }
 
+// Diagnosefunktion: Akkuspannung wiederholt über die serielle Schnittstelle ausgeben.
 void test_voltage(void) {
     for (uint16_t i = 0; i < 1000; i++) {
         USBSerial.printf("Voltage[%03d]:%f\n\r", i, ina3221.getVoltage(INA3221_CH2));
     }
 }
 
+// Zustand des Madgwick-Lageschätzers zurücksetzen.
 void ahrs_reset(void) {
     Drone_ahrs.reset();
 }
 
+// Bus, Abstandssensoren, IMU, Lageschätzung und Spannungsmessung vorbereiten; erste Abstandsmessungen
+// abwarten.
 void sensor_init() {
-    // beep_init();
+    // Deaktivierter Diagnose- oder Alternativcode: beep_init();
 
     Wire1.begin(SDA_PIN, SCL_PIN, 400000UL);
     if (scan_i2c() == 0) {
@@ -153,7 +167,7 @@ void sensor_init() {
     }
     delay(10);
 
-    // Acceleration filter
+    // Beschleunigungsmessungen vor der weiteren Verarbeitung glätten.
     acc_filter.set_parameter(0.005, 0.0025);
 
     raw_ax_filter.set_parameter(0.003, 0.0025);
@@ -164,11 +178,13 @@ void sensor_init() {
     raw_gy_filter.set_parameter(0.003, 0.0025);
     raw_gz_filter.set_parameter(0.003, 0.0025);
 
-    raw_az_d_filter.set_parameter(0.1, 0.0025);  // alt158
-    az_filter.set_parameter(0.1, 0.0025);        // alt158
+    raw_az_d_filter.set_parameter(0.1, 0.0025);  // Historischer Herstellervermerk zur Filterabstimmung: alt158.
+    az_filter.set_parameter(0.1, 0.0025);        // Historischer Herstellervermerk zur Filterabstimmung: alt158.
     alt_filter.set_parameter(0.005, 0.0025);
 }
 
+// Messungen einlesen, Achsen und Versätze korrigieren, Lage/Höhe schätzen sowie Schutzmerker aktualisieren.
+// Rückgabe ist die benötigte Ausführungszeit in Sekunden.
 float sensor_read(void) {
     float acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z;
     float ax, ay, az, gx, gy, gz, acc_norm, rate_norm;
@@ -196,18 +212,18 @@ float sensor_read(void) {
     sens_interval   = sensor_time - old_sensor_time;
     opt_interval    = opt_interval + sens_interval;
 
-    // 以下では航空工学の座標軸の取り方に従って
-    // X軸：前後（前が正）左肩上がりが回転の正
-    // Y軸：右左（右が正）頭上げが回転の正
-    // Z軸：下上（下が正）右回りが回転の正
-    // となる様に軸の変換を施しています
-    // BMI270の座標軸の撮り方は
-    // X軸：右左（右が正）頭上げが回転の正
-    // Y軸：前後（前が正）左肩上がりが回転の正
-    // Z軸：上下（上が正）左回りが回転の正
+    // Die folgenden Achsentransformationen verwenden das körperfeste Flugzeug-Koordinatensystem:
+    // X zeigt nach vorn; positive Rollbewegung hebt die linke Seite und senkt die rechte.
+    // Y zeigt nach rechts; positive Nickbewegung hebt die Nase.
+    // Z zeigt nach unten; positive Gierbewegung dreht die Nase nach rechts.
+    // Dazu werden die Messachsen des eingebauten Sensors vertauscht beziehungsweise umgekehrt.
+    // Die ursprüngliche Achsenzuordnung des BMI270 lautet:
+    // X zeigt nach rechts; positive Drehung um diese Sensorachse hebt die Nase.
+    // Y zeigt nach vorn; positive Drehung um diese Sensorachse hebt die linke Seite.
+    // Z zeigt nach oben; positive Drehung um diese Sensorachse dreht nach links.
 
-    // Get IMU raw data
-    imu_update();  // IMUの値を読む前に必ず実行
+    // Neue IMU-Messung einlesen und danach deren einzelne Achsen abfragen.
+    imu_update();  // Vor den einzelnen Achsenabfragen immer zuerst den gemeinsamen Messpuffer aktualisieren.
     acc_x  = imu_get_acc_x();
     acc_y  = imu_get_acc_y();
     acc_z  = imu_get_acc_z();
@@ -215,9 +231,9 @@ float sensor_read(void) {
     gyro_y = imu_get_gyro_y();
     gyro_z = imu_get_gyro_z();
 
-    // USBSerial.printf("%9.6f %9.6f %9.6f\n\r", Elapsed_time, sens_interval, acc_z);
+    // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("%9.6f %9.6f %9.6f\n\r", Elapsed_time, sens_interval, acc_z);
 
-    // Axis Transform
+    // Sensorachsen in Roll-, Nick- und Gierachsen der Drohne umrechnen.
     Accel_x_raw    = acc_y;
     Accel_y_raw    = acc_x;
     Accel_z_raw    = -acc_z;
@@ -225,7 +241,7 @@ float sensor_read(void) {
     Pitch_rate_raw = gyro_x;
     Yaw_rate_raw   = -gyro_z;
 
-    if ((Mode == PARKING_MODE) && (Mode != preMode))  // モードが遷移した時Static変数を初期化する。外れ値除去のバグ対策
+    if ((Mode == PARKING_MODE) && (Mode != preMode))  // Beim Wechsel in den Parkmodus Filter und Messhistorie zurücksetzen, um alte Ausreißerzustände zu vermeiden.
     {
         first_flag   = 0;
         old_range[0] = 0;
@@ -264,11 +280,11 @@ float sensor_read(void) {
         Pitch_angle = Drone_ahrs.getRoll() * (float)DEG_TO_RAD;
         Yaw_angle   = -Drone_ahrs.getYaw() * (float)DEG_TO_RAD;
 
-        // for debug
-        // USBSerial.printf("%6.3f %7.4f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f\n\r",
-        //   Elapsed_time, Interval_time, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z);
+        // Deaktivierte Diagnoseausgabe zur zeitlichen Kontrolle der Sensordaten.
+        // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("%6.3f %7.4f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f\n\r",
+        // Deaktivierter Diagnose- oder Alternativcode: Elapsed_time, Interval_time, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z);
 
-        // Get Altitude (30Hz)
+        // Höhenmessung des Abstandssensors mit ungefähr 30 Hz aktualisieren.
         Az = az_filter.update(-Accel_z_d, sens_interval);
 
         if (dcnt > interval) {
@@ -279,11 +295,11 @@ float sensor_read(void) {
                 h                          = alt_time - old_alt_time;
                 ToF_bottom_data_ready_flag = 0;
 
-                // 距離の値の更新
-                // old_range[0] = dist;
+                // Neue Abstandsmesswerte übernehmen.
+                // Deaktivierter Diagnose- oder Alternativcode: old_range[0] = dist;
                 RawRange = tof_bottom_get_range();
                 if (Mode == PARKING_MODE) RawRangeFront = tof_front_get_range();
-                // USBSerial.printf("%9.6f %d\n\r", Elapsed_time, RawRange);
+                // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("%9.6f %d\n\r", Elapsed_time, RawRange);
                 if (RawRange > 20) {
                     Range = RawRange;
                 }
@@ -291,7 +307,7 @@ float sensor_read(void) {
                     RangeFront = RawRangeFront;
                 }
 
-                // 外れ値処理
+                // Sprunghafte Abstandswerte vorübergehend durch eine Fortschreibung der bisherigen Messungen ersetzen.
                 deff = Range - old_range[1];
                 if (deff > 500 && outlier_counter < 2) {
                     Range = old_range[1] + (old_range[1] - old_range[3]) / 2;
@@ -300,9 +316,9 @@ float sensor_read(void) {
                     Range = old_range[1] + (old_range[1] - old_range[3]) / 2;
                     outlier_counter++;
                 }
-                // old_range[3] = old_range[2];
-                // old_range[2] = old_range[1];
-                // old_range[1] = Range;
+                // Deaktivierter Diagnose- oder Alternativcode: old_range[3] = old_range[2];
+                // Deaktivierter Diagnose- oder Alternativcode: old_range[2] = old_range[1];
+                // Deaktivierter Diagnose- oder Alternativcode: old_range[1] = Range;
                 else {
                     outlier_counter = 0;
                     old_range[3]    = old_range[2];
@@ -310,19 +326,21 @@ float sensor_read(void) {
                     old_range[1]    = Range;
                 }
 
-                // USBSerial.printf("%9.6f, %9.6f, %9.6f, %9.6f, %9.6f\r\n",Elapsed_time,Altitude/1000.0,  Altitude2,
-                // Alt_velocity,-(Accel_z_raw - Accel_z_offset)*9.81/(-Accel_z_offset));
+                // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("%9.6f, %9.6f, %9.6f, %9.6f, %9.6f\r\n",Elapsed_time,Altitude/1000.0,  Altitude2,
+                // Deaktivierter Diagnose- oder Alternativcode: Alt_velocity,-(Accel_z_raw - Accel_z_offset)*9.81/(-Accel_z_offset));
             }
         } else
             dcnt++;
 
         Altitude = alt_filter.update((float)Range / 1000.0, Interval_time);
         if (first_flag == 1)
+            // Az wird im bestehenden Code ohne zusätzliche Umrechnung mit 9,81 übergeben.
+            // Eine Änderung dieser Skalierung würde die Filterabstimmung verändern und erfolgt hier nicht.
             EstimatedAltitude.update(Altitude, Az, Interval_time);
         else
             first_flag = 1;
         Altitude2 = EstimatedAltitude.Altitude;
-        // MAX_ALTを超えたら高度下げる（自動着陸）
+        // Bei überschrittener Höhengrenze beziehungsweise fehlender Abstandsmessung das Absenken vorbereiten.
         if ((Altitude2 > ALT_LIMIT && Alt_flag >= 1 && Flip_flag == 0) || RawRange == 0)
             Range0flag++;
         else
@@ -330,11 +348,11 @@ float sensor_read(void) {
         if (Range0flag > RNAGE0FLAG_MAX) Range0flag = RNAGE0FLAG_MAX;
         Alt_velocity = EstimatedAltitude.Velocity;
         Az_bias      = EstimatedAltitude.Bias;
-        // USBSerial.printf("Sens=%f Az=%f Altitude=%f Velocity=%f Bias=%f\n\r",Altitude, Az, Altitude2, Alt_velocity,
-        // Az_bias);
+        // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("Sens=%f Az=%f Altitude=%f Velocity=%f Bias=%f\n\r",Altitude, Az, Altitude2, Alt_velocity,
+        // Deaktivierter Diagnose- oder Alternativcode: Az_bias);
     }
 
-    // Accel fail safe
+    // Starke Beschleunigung als Schutzbedingung erkennen und den Überlastmerker setzen.
     acc_norm = sqrt(Accel_x * Accel_x + Accel_y * Accel_y + Accel_z_d * Accel_z_d);
     Acc_norm = acc_filter.update(acc_norm, Control_period);
     if (Acc_norm > 2.0) {
@@ -342,10 +360,12 @@ float sensor_read(void) {
         if (Over_g == 0.0) Over_g = acc_norm;
     }
 
-    // Battery voltage check
+    // Akkuspannung messen, filtern und auf anhaltende Unterspannung prüfen.
     Voltage   = ina3221.getVoltage(INA3221_CH2);
     filterd_v = voltage_filter.update(Voltage, Control_period);
 
+    // Erreicht der Zähler seine Grenze, bleibt die Unterspannungswarnung im bestehenden
+    // Ablauf gesetzt. Erholt sich die Spannung vorher, wird der Zähler wieder auf null gesetzt.
     if (Under_voltage_flag != UNDER_VOLTAGE_COUNT) {
         if (filterd_v < POWER_LIMIT)
             Under_voltage_flag++;
@@ -354,9 +374,9 @@ float sensor_read(void) {
         if (Under_voltage_flag > UNDER_VOLTAGE_COUNT) Under_voltage_flag = UNDER_VOLTAGE_COUNT;
     }
 
-    preMode = Mode;  // 今のモードを記憶
+    preMode = Mode;  // Aktuellen Modus für den Vergleich im nächsten Durchlauf merken.
 
     uint32_t et = micros();
-    // USBSerial.printf("Sensor read %f %f %f\n\r", (mt-st)*1.0e-6, (et-mt)*1e-6, (et-st)*1.0e-6);
+    // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("Sensor read %f %f %f\n\r", (mt-st)*1.0e-6, (et-mt)*1e-6, (et-st)*1.0e-6);
     return (et - st) * 1.0e-6;
 }

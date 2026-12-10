@@ -23,11 +23,20 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Mathematische Hilfsbausteine: PID kombiniert aktuellen Fehler, aufgesammelten Fehler und gefilterte Fehleränderung.
+ * Filter ist ein Tiefpass erster Ordnung zur Glättung.
+ * Zeitparameter und übergebene Zeitschritte sind in Sekunden angegeben.
+ */
+
+
 #ifndef PID_HPP
 #define PID_HPP
 
+// Ein Regler pro geregelter Achse beziehungsweise Größe; jeder besitzt eigene Fehlerzustände.
 class PID {
    private:
+    // Verstärkung Kp, Integralzeit Ti, Vorhaltezeit Td und Filterfaktor eta.
     float m_kp;
     float m_ti;
     float m_td;
@@ -36,17 +45,25 @@ class PID {
     float m_h;
 
    public:
+    // Gespeicherte Differential- und Integralanteile, noch vor der Multiplikation mit Kp.
     float m_differential;
     float m_integral;
     PID();
+    // Zeitkonstanten in Sekunden; eta ist der dimensionslose Faktor des D-Filters.
     void set_parameter(float kp, float ti, float td, float eta, float h);
+    // Alle gespeicherten Fehler- und Reglerzustände löschen.
     void reset(void);
+    // Nur den Integralanteil löschen.
     void i_reset(void);
+    // Parameter zur Diagnose ausgeben.
     void printGain(void);
+    // Vorherigen Fehler für den nächsten Differentialschritt setzen.
     void set_error(float err);
+    // Aktuellen Fehler mit dem tatsächlich vergangenen Zeitschritt auswerten.
     float update(float err, float h);
 };
 
+// Tiefpass erster Ordnung: verrauschte Mess- oder Stellgrößen zeitlich glätten.
 class Filter {
    private:
     float m_state;
@@ -56,8 +73,11 @@ class Filter {
    public:
     float m_out;
     Filter();
+    // T: Filterzeitkonstante, h: anfängliche Abtastzeit; beide in Sekunden.
     void set_parameter(float T, float h);
+    // Internen Filterzustand löschen.
     void reset(void);
+    // Neuen Eingang u mit dem Zeitschritt h übernehmen und den geglätteten Ausgang liefern.
     float update(float u, float h);
 };
 

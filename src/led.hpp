@@ -23,6 +23,13 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Statusanzeige mit zwei RGB-LEDs auf der Drohnenplatine und einer LED am StampS3.
+ * Die Hilfsfunktionen ändern zunächst nur den Farbpuffer; erst led_show() überträgt ihn.
+ * led_drive() entscheidet abhängig vom Betriebszustand und der Unterspannung über die Anzeige.
+ */
+
+
 #ifndef LED_HPP
 #define LED_HPP
 
@@ -44,11 +51,17 @@
 
 extern uint32_t Led_color;
 
+// FastLED-Puffer für zwei Platinen-LEDs und die Stamp-LED registrieren.
 void led_init(void);
+// Alle aktuell vorbereiteten LED-Farben gemeinsam an die Hardware übertragen.
 void led_show(void);
+// Statusfarben abhängig von Betriebszustand, Regelmodus und Unterspannung wählen und ausgeben.
 void led_drive(void);
+// Farbe der ersten Platinen-LED im Puffer setzen; state = 0 schaltet sie aus.
 void onboard_led1(CRGB p, uint8_t state);
+// Farbe der zweiten Platinen-LED im Puffer setzen; state = 0 schaltet sie aus.
 void onboard_led2(CRGB p, uint8_t state);
+// Farbe der Stamp-LED im Puffer setzen; die tatsächliche Ausgabe erfolgt erst über led_show().
 void esp_led(CRGB p, uint8_t state);
 
 #endif

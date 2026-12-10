@@ -23,12 +23,21 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Ursprüngliche binäre ESP-NOW-Telemetrie des Joystick-Betriebs.
+ * Kopfdatensätze übertragen Reglerparameter, Messdatensätze den Flugzustand.
+ * Die PC-Variante ruft diese Ausgabe nicht auf, sondern liefert Statusantworten über pc_comm.
+ */
+
+
 #ifndef TELEMETRY_HPP
 #define TELEMETRY_HPP
 
 #include <stdint.h>
 
+// Normalen Telemetriezyklus ausführen: zuerst Parameter, danach Messwerte in jedem zehnten Aufruf.
 void telemetry(void);
+// Alternative schnellere Telemetrie, die nur einen verkürzten Messdatensatz versendet.
 void telemetry_fast(void);
 
 #endif

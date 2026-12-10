@@ -1,3 +1,9 @@
+/*
+ * Deutscher Überblick: Madgwick-Lageschätzer: kombiniert Gyroskop und Beschleunigung zu einer Orientierung.
+ * Aufgabe dieser Datei: Die Orientierung wird als Quaternion gespeichert; öffentliche Abfragen liefern daraus Roll, Nick und Gier.
+ * src/sensor.cpp verwendet updateIMU() ohne Magnetometer und passt Sensorachsen und Winkeleinheiten an.
+ * Detaillierte Herstellerkommentare und Lizenzhinweise bleiben im Original erhalten.
+ */
 //=============================================================================================
 // MadgwickAHRS.h
 //=============================================================================================

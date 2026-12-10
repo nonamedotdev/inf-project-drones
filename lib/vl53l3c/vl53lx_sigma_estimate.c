@@ -1,3 +1,9 @@
+/*
+ * Deutscher Überblick: Herstellertreiber für die VL53L3CX-ToF-Abstandssensoren.
+ * Aufgabe dieser Datei: Rechenhilfen zur Unsicherheit der Abstandsmessung.
+ * Die Firmware nutzt die öffentliche API über src/tof.cpp; Ergebnisse werden dort in Millimetern gelesen.
+ * Detaillierte Herstellerkommentare und Lizenzhinweise bleiben im Original erhalten.
+ */
 
 // SPDX-License-Identifier: BSD-3-Clause
 /******************************************************************************

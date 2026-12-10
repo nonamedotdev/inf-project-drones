@@ -23,41 +23,51 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Anbindung der Steuerquelle.
+ * Der ursprüngliche Atom-Joystick liefert ESP-NOW-Daten; die Build-Variante pc-control übernimmt stattdessen WLAN/UDP aus pc_comm.
+ * Gemeinsame Schnittstelle zur Flugregelung ist das Feld Stick[] mit normierten Steuerkanälen.
+ */
+
+
 #include "rc.hpp"
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include "flight_control.hpp"
+#include "pc_comm/pc_comm.hpp"
 
-// esp_now_peer_info_t slave;
+// Deaktivierter Diagnose- oder Alternativcode: esp_now_peer_info_t slave;
 
 volatile uint16_t Connect_flag = 0;
 
-// Telemetry相手のMAC ADDRESS 4C:75:25:AD:B6:6C
-// ATOM Lite (C): 4C:75:25:AE:27:FC
-// 4C:75:25:AD:8B:20
-// 4C:75:25:AF:4E:84
-// 4C:75:25:AD:8B:20
-// 4C:75:25:AD:8B:20 赤水玉テープ　ATOM lite
+// Historische MAC-Adresse eines Telemetrieempfängers: 4C:75:25:AD:B6:6C.
+// Historischer ATOM-Lite-Empfänger (C): 4C:75:25:AE:27:FC.
+// Historische Vergleichsadresse: 4C:75:25:AD:8B:20.
+// Historische Vergleichsadresse: 4C:75:25:AF:4E:84.
+// Historische Vergleichsadresse: 4C:75:25:AD:8B:20.
+// Historischer ATOM Lite mit roter Punktmarkierung: 4C:75:25:AD:8B:20.
 uint8_t TelemAddr[6] = {0};
-// uint8_t TelemAddr[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+// Deaktivierter Diagnose- oder Alternativcode: uint8_t TelemAddr[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 volatile uint8_t MyMacAddr[6];
 volatile uint8_t peer_command[4] = {0xaa, 0x55, 0x16, 0x88};
 volatile uint8_t Rc_err_flag     = 0;
 esp_now_peer_info_t peerInfo;
 
-// RC
+// Fernsteuerkanäle und zuletzt empfangene Adresskennung.
 volatile float Stick[16];
 volatile uint8_t Recv_MAC[3];
 
 void on_esp_now_sent(const uint8_t *mac_addr, esp_now_send_status_t status);
 
-// 受信コールバック
+// Rückruffunktion beim Empfang eines ESP-NOW-Pakets.
+// Originales 25-Byte-Joystick-Paket in Stick[] übernehmen. Dieser ESP-NOW-Pfad verwendet data_len nicht zur
+// Längenprüfung; die strenge UDP-Prüfung ist eine getrennte PC-Erweiterung.
 void OnDataRecv(const uint8_t *mac_addr, const uint8_t *recv_data, int data_len) {
     Connect_flag = 0;
 
     uint8_t *d_int;
-    // int16_t d_short;
+    // Deaktivierter Diagnose- oder Alternativcode: int16_t d_short;
     float d_float;
 
     if (!TelemAddr[0] && !TelemAddr[1] && !TelemAddr[2] && !TelemAddr[3] && !TelemAddr[4] && !TelemAddr[5]) {
@@ -84,10 +94,10 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *recv_data, int data_len)
         return;
     }
 
-    // checksum
+    // Einfache Prüfsumme über die ersten 24 Bytes des Joystick-Pakets.
     uint8_t check_sum = 0;
     for (uint8_t i = 0; i < 24; i++) check_sum = check_sum + recv_data[i];
-    // if (check_sum!=recv_data[23])USBSerial.printf("checksum=%03d recv_sum=%03d\n\r", check_sum, recv_data[23]);
+    // Deaktivierter Diagnose- oder Alternativcode: if (check_sum!=recv_data[23])USBSerial.printf("checksum=%03d recv_sum=%03d\n\r", check_sum, recv_data[23]);
     if (check_sum != recv_data[24]) {
         Rc_err_flag = 1;
         return;
@@ -118,15 +128,15 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *recv_data, int data_len)
     d_int[3]        = recv_data[18];
     Stick[ELEVATOR] = d_float;
 
-    Stick[BUTTON_ARM]     = recv_data[19];  // auto_up_down_status
+    Stick[BUTTON_ARM]     = recv_data[19];  // Start-/Landetaster des ursprünglichen Controllers.
     Stick[BUTTON_FLIP]    = recv_data[20];
-    Stick[CONTROLMODE]    = recv_data[21];  // Mode:rate or angle control
-    Stick[ALTCONTROLMODE] = recv_data[22];  // 高度制御
+    Stick[CONTROLMODE]    = recv_data[21];  // Auswahl zwischen Drehratenregelung und Winkelstabilisierung.
+    Stick[ALTCONTROLMODE] = recv_data[22];  // Auswahl der Höhenregelung.
 
     ahrs_reset_flag = recv_data[23];
 
     Stick[LOG] = 0.0;
-    // if (check_sum!=recv_data[23])USBSerial.printf("checksum=%03d recv_sum=%03d\n\r", check_sum, recv_data[23]);
+    // Deaktivierter Diagnose- oder Alternativcode: if (check_sum!=recv_data[23])USBSerial.printf("checksum=%03d recv_sum=%03d\n\r", check_sum, recv_data[23]);
 
 #if 0
   USBSerial.printf("%6.3f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f %6.3f  %6.3f\n\r", 
@@ -142,17 +152,25 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *recv_data, int data_len)
 #endif
 }
 
-// 送信コールバック
+// Rückruffunktion mit dem Ergebnis einer ESP-NOW-Übertragung.
 uint8_t esp_now_send_status;
+// Letzten Sendestatus speichern, damit die Telemetrie ihn außerhalb des Rückrufs auswerten kann.
 void on_esp_now_sent(const uint8_t *mac_addr, esp_now_send_status_t status) {
     esp_now_send_status = status;
 }
 
+// Steuerkanäle neutral setzen und genau die gewählte Steuerquelle initialisieren.
 void rc_init(void) {
-    // Initialize Stick list
+    // Alle Fernsteuerkanäle zunächst neutral setzen.
     for (uint8_t i = 0; i < 16; i++) Stick[i] = 0.0;
 
-    // ESP-NOW初期化
+#if STAMPFLY_PC_CONTROL
+    Rc_err_flag = 1;
+    if (!pc_comm_init()) USBSerial.println("PC control initialization failed; takeoff unavailable.");
+    return;
+#endif
+
+    // ESP-NOW für die Joystick-Variante initialisieren.
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
 
@@ -167,7 +185,7 @@ void rc_init(void) {
         ESP.restart();
     }
 
-    // MACアドレスブロードキャスト
+    // Broadcast-Empfänger zur Bekanntgabe der eigenen MAC-Adresse anlegen.
     uint8_t addr[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     memcpy(peerInfo.peer_addr, addr, 6);
     peerInfo.channel = CHANNEL;
@@ -178,14 +196,14 @@ void rc_init(void) {
     }
     esp_wifi_set_channel(CHANNEL, WIFI_SECOND_CHAN_NONE);
 
-    // Send my MAC address
+    // Eigene MAC-Adresse und Funkkanal mehrfach bekanntgeben.
     for (uint16_t i = 0; i < 50; i++) {
         send_peer_info();
         delay(50);
         USBSerial.printf("%d\n", i);
     }
 
-    // ESP-NOW再初期化
+    // Erneute ESP-NOW-Initialisierung aus dem ursprünglichen Herstellerablauf.
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
     if (esp_now_init() == ESP_OK) {
@@ -195,11 +213,12 @@ void rc_init(void) {
         ESP.restart();
     }
 
-    // ESP-NOWコールバック登録
+    // Rückruffunktion für eingehende ESP-NOW-Daten registrieren.
     esp_now_register_recv_cb(OnDataRecv);
     USBSerial.println("ESP-NOW Ready.");
 }
 
+// Eigene MAC-Adresse, Funkkanal und Protokollkennung zur Joystick-Kopplung senden.
 void send_peer_info(void) {
     uint8_t data[11];
     data[0] = CHANNEL;
@@ -208,6 +227,7 @@ void send_peer_info(void) {
     esp_now_send(peerInfo.peer_addr, data, 11);
 }
 
+// ESP-NOW-Telemetrie an den gekoppelten Empfänger senden und den gemerkten Fehlerstatus zurückgeben.
 uint8_t telemetry_send(uint8_t *data, uint16_t datalen) {
     static uint32_t cnt       = 0;
     static uint8_t error_flag = 0;
@@ -223,36 +243,44 @@ uint8_t telemetry_send(uint8_t *data, uint16_t datalen) {
 
     if (esp_now_send_status == 0) {
         error_flag = 0;
-        // state = 0;
+        // Deaktivierter Diagnose- oder Alternativcode: state = 0;
     } else {
         error_flag = 1;
-        // state = 1;
+        // Deaktivierter Diagnose- oder Alternativcode: state = 1;
     }
-    // 一度送信エラーを検知してもしばらくしたら復帰する
+    // Nach einem Sendefehler später einen neuen Übertragungsversuch erlauben.
     if (cnt > 500) {
         error_flag = 0;
         cnt        = 0;
     }
     cnt++;
-    // USBSerial.printf("%6d %d %d\r\n", cnt, error_flag, esp_now_send_status);
+    // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("%6d %d %d\r\n", cnt, error_flag, esp_now_send_status);
 
     return error_flag;
 }
 
+// Leerer historischer Abschluss der Fernsteueranbindung; aktuell keine Freigabeoperation enthalten.
 void rc_end(void) {
-    // Ps3.end();
+    // Deaktivierter Diagnose- oder Alternativcode: Ps3.end();
 }
 
+// PC: zeitbasierte Sitzungsüberwachung abfragen. Joystick: Aufrufe seit dem letzten Empfang zählen; 40
+// Aufrufe bei 400 Hz entsprechen ungefähr 100 ms.
 uint8_t rc_isconnected(void) {
+#if STAMPFLY_PC_CONTROL
+    return pc_comm_connected();
+#else
     bool status;
     Connect_flag++;
     if (Connect_flag < 40)
         status = 1;
     else
         status = 0;
-    // USBSerial.printf("%d \n\r", Connect_flag);
+    // Deaktivierter Diagnose- oder Alternativcode: USBSerial.printf("%d \n\r", Connect_flag);
     return status;
+#endif
 }
 
+// Leerer historischer Platzhalter für eine Fernsteuerungsdemonstration.
 void rc_demo() {
 }

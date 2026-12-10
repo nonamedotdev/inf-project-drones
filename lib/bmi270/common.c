@@ -4,6 +4,14 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+/*
+ * Deutscher Überblick: BMI270-Herstellertreiber für Beschleunigungssensor und Gyroskop.
+ * Aufgabe dieser Datei: Plattformanbindung für SPI/I2C, Wartezeiten, Sensorkonfiguration und Umrechnung der Rohwerte.
+ * Die Firmware verwendet diese Bibliothek über src/imu.cpp und common.h.
+ * Detaillierte Herstellerkommentare und Lizenzhinweise bleiben im Original erhalten.
+ */
+
+
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>

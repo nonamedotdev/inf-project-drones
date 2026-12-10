@@ -23,19 +23,27 @@
  * SOFTWARE.
  */
 
+/*
+ * Überblick: Einstieg der Arduino-Firmware.
+ * setup() initialisiert die Drohne einmalig; loop() ruft anschließend den timergetakteten 400-Hz-Regelzyklus auf.
+ */
+
+
 #include <Arduino.h>
 #include <FastLED.h>
 #include "flight_control.hpp"
 
-// VL53L0X_ADDRESS           0x29
-// MPU6886_ADDRESS           0x68
-// BMP280_ADDRESS            0x76
+// Historischer Hardwarevermerk: VL53L0X-I2C-Adresse 0x29.
+// Historischer Hardwarevermerk: MPU6886-I2C-Adresse 0x68.
+// Historischer Hardwarevermerk: BMP280-I2C-Adresse 0x76.
 
+// Einmal nach dem Einschalten ausführen: Hardware und Flugzustände initialisieren.
 void setup() {
     init_copter();
     delay(100);
 }
 
+// Fortlaufender Arduino-Einstieg; der Hardwaretimer bestimmt die tatsächliche Regelrate.
 void loop() {
     loop_400Hz();
 }
